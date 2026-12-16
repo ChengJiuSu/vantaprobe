@@ -230,6 +230,9 @@ func shortPMTUCell(p *model.ProbeResult) string {
 	if p == nil || p.PMTU == nil {
 		return "-"
 	}
+	if p.ErrorCode == model.ErrPMTUUnverifiable || p.PMTU.Unverifiable {
+		return "N/A"
+	}
 	if p.Success {
 		return fmt.Sprintf("%dB", p.PMTU.DiscoveredMTU)
 	}

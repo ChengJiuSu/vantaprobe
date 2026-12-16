@@ -119,9 +119,13 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		degraded = true
 	}
 
-	method := "udp-df"
-	if opts.ExpectReply {
-		method = "udp-echo"
+	// End-to-end echo verification is ON by default so upstream silent MTU blackholes are never
+	// falsely reported as healthy 1500B. LocalKernelOnly explicitly opts into kernel-only EMSGSIZE checks.
+	expectReply := !opts.LocalKernelOnly
+	method := "udp-echo"
+	if !expectReply {
+		method = "udp-df-local-only"
+		degraded = true
 	}
 
 	details := &model.PMTUDetails{
@@ -143,22 +147,45 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	}
 
 	// Binary search highest passing MTU in [minMTU, maxMTU].
-	low, high := minMTU, maxMTU
+	// 1. Fast path: test maxMTU first (1500B).
+	// 2. If maxMTU fails, explicitly test minMTU (1280B) BEFORE binary search so:
+	//    (a) endpoints without UDP echo capability are accurately marked PMTU_UNVERIFIABLE instead of
+	//        triggering false CRITICAL network failures on healthy HTTP services, and
+	//    (b) paths with an exact MTU equal to minMTU (e.g., 1280B) are always verified and never skipped.
 	discovered := 0
 
-	// First check maxMTU directly (fast path when network has full 1500 MTU).
-	passedMax, reasonMax := tryMTUSize(probeCtx, udpConn, maxMTU, overhead, opts.ExpectReply, perStepTimeout)
+	passedMax, reasonMax := tryMTUSize(probeCtx, udpConn, maxMTU, overhead, expectReply, perStepTimeout)
 	details.Steps = append(details.Steps, model.PMTUStep{MTU: maxMTU, Passed: passedMax, Reason: reasonMax})
 	if passedMax {
 		discovered = maxMTU
 	} else {
-		high = maxMTU - 1
+		passedMin, reasonMin := tryMTUSize(probeCtx, udpConn, minMTU, overhead, expectReply, perStepTimeout)
+		details.Steps = append(details.Steps, model.PMTUStep{MTU: minMTU, Passed: passedMin, Reason: reasonMin})
+		if !passedMin {
+			details.DiscoveredMTU = 0
+			res.DurationMS = probe.DurationMS(time.Since(start))
+			res.Success = false
+			if expectReply && reasonMin == "blackhole-timeout" {
+				details.Unverifiable = true
+				details.CapabilityDegraded = true
+				res.ErrorCode = model.ErrPMTUUnverifiable
+				res.ErrorMessage = fmt.Sprintf("no UDP echo reply at minimum MTU %d; path MTU cannot be verified on this endpoint", minMTU)
+				return res, nil
+			}
+			res.ErrorCode = model.ErrPMTUReduced
+			res.ErrorMessage = fmt.Sprintf("PMTU probe failed even at minimum MTU %d (%s)", minMTU, reasonMin)
+			return res, nil
+		}
+
+		// minMTU succeeded: endpoint responds and path supports at least minMTU.
+		discovered = minMTU
+		low, high := minMTU+1, maxMTU-1
 		for low <= high {
 			if probeCtx.Err() != nil {
 				break
 			}
 			mid := (low + high) / 2
-			passed, reason := tryMTUSize(probeCtx, udpConn, mid, overhead, opts.ExpectReply, perStepTimeout)
+			passed, reason := tryMTUSize(probeCtx, udpConn, mid, overhead, expectReply, perStepTimeout)
 			details.Steps = append(details.Steps, model.PMTUStep{MTU: mid, Passed: passed, Reason: reason})
 			if passed {
 				discovered = mid
@@ -178,12 +205,6 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	details.DiscoveredMTU = discovered
 	res.DurationMS = probe.DurationMS(time.Since(start))
 
-	if discovered == 0 {
-		res.Success = false
-		res.ErrorCode = model.ErrUDPTimeout
-		res.ErrorMessage = fmt.Sprintf("PMTU probe failed even at minimum MTU %d", minMTU)
-		return res, nil
-	}
 	if discovered < reducedMTUThresh {
 		res.Success = false
 		res.ErrorCode = model.ErrPMTUReduced

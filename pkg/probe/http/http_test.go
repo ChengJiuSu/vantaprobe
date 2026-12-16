@@ -2,8 +2,13 @@ package httpprobe_test
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +89,41 @@ func TestHTTPProber_WAFBlockDetected(t *testing.T) {
 	}
 	if res.HTTP.StatusCode != 451 || res.HTTP.SafeHeaders["Cf-Ray"] == "" {
 		t.Fatalf("expected 451 and Cf-Ray captured, got %+v", res.HTTP)
+	}
+}
+
+func TestHTTPProber_RedactsURLCredentialsTokensAndRedirectLocation(t *testing.T) {
+	bundle := sim.GenerateCertBundle(t, []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://callback.game.test/oauth?code=auth_code_secret&state=st_secret&lang=en")
+		w.Header().Set("Set-Cookie", "token=cookie_secret")
+		w.WriteHeader(http.StatusFound)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{bundle.TLSCert}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	targetWithSecrets := "https://player1:my_pwd_123@" + u.Host + "/login?access_token=tok_secret_xyz&region=ru#access_token=frag_secret"
+
+	p := &httpprobe.Prober{RootCAs: bundle.RootPool}
+	res, err := p.Probe(context.Background(), model.ProbeRequest{
+		Protocol: "http",
+		Target:   targetWithSecrets,
+		Timeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	raw, _ := json.Marshal(res)
+	s := string(raw)
+	for _, leaked := range []string{"my_pwd_123", "player1@", "tok_secret_xyz", "frag_secret", "auth_code_secret", "st_secret", "cookie_secret"} {
+		if strings.Contains(s, leaked) {
+			t.Fatalf("sensitive value %q leaked into HTTP ProbeResult: %s", leaked, s)
+		}
+	}
+	if !strings.Contains(s, "region=ru") || !strings.Contains(s, "lang=en") {
+		t.Fatalf("expected non-sensitive params preserved: %s", s)
 	}
 }
 

@@ -110,8 +110,11 @@ func (c *ClickHouseProbeStore) SaveProbeRun(ctx context.Context, rec ProbeRunRec
 func (c *ClickHouseProbeStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) ([]ProbeRunRecord, error) {
 	var clauses []string
 	if filter.Target != "" {
-		esc := escapeCHString(filter.Target)
-		clauses = append(clauses, fmt.Sprintf("(target = '%s' OR positionCaseInsensitive(target, '%s') > 0)", esc, esc))
+		esc := escapeCHString(strings.ToLower(strings.TrimSpace(filter.Target)))
+		clauses = append(clauses, fmt.Sprintf(
+			"(lower(target) = '%s' OR startsWith(lower(target), '%s:') OR startsWith(lower(target), 'http://%s/') OR startsWith(lower(target), 'https://%s/') OR startsWith(lower(target), 'http://%s:') OR startsWith(lower(target), 'https://%s:') OR lower(target) = 'http://%s' OR lower(target) = 'https://%s' OR startsWith(lower(target), '[%s]'))",
+			esc, esc, esc, esc, esc, esc, esc, esc, esc,
+		))
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, fmt.Sprintf("protocol = '%s'", escapeCHString(filter.Protocol)))

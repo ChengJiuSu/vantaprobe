@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const appVersion = "0.4.0"
+const appVersion = "0.4.1"
 
 func main() {
 	rootCmd := &cobra.Command{

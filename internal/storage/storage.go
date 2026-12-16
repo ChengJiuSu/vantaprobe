@@ -2,8 +2,12 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrReportAlreadyExists is returned when attempting to persist a report with an existing ReportID.
+var ErrReportAlreadyExists = errors.New("diagnostic report already exists")
 
 // AgentRecord persists metadata and liveness state for a distributed probe agent.
 type AgentRecord struct {

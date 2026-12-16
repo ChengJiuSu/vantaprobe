@@ -96,4 +96,16 @@ func TestSQLiteStore_CRUDAndAggregation(t *testing.T) {
 	if err != nil || cnt != 2 {
 		t.Fatalf("expected count=2, got %d err=%v", cnt, err)
 	}
+
+	// Duplicate report_id must be rejected instead of silently overwriting.
+	dupErr := store.SaveDiagReport(ctx, storage.DiagReportRecord{
+		ReportID:      "VP-20261216-0001",
+		ProfileName:   "forged",
+		OverallStatus: "HEALTHY",
+		ReportJSON:    `{}`,
+		CreatedAt:     now,
+	})
+	if dupErr != storage.ErrReportAlreadyExists {
+		t.Fatalf("expected ErrReportAlreadyExists on duplicate report_id, got %v", dupErr)
+	}
 }

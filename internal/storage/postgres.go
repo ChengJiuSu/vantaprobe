@@ -205,9 +205,30 @@ func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter
 		idx     = 1
 	)
 	if filter.Target != "" {
-		clauses = append(clauses, fmt.Sprintf("(target = $%d OR target LIKE $%d)", idx, idx+1))
-		args = append(args, filter.Target, "%"+filter.Target+"%")
-		idx += 2
+		t := strings.ToLower(strings.TrimSpace(filter.Target))
+		clauses = append(clauses, fmt.Sprintf(`(
+			LOWER(target) = $%d
+			OR LOWER(target) LIKE $%d
+			OR LOWER(target) LIKE $%d
+			OR LOWER(target) LIKE $%d
+			OR LOWER(target) LIKE $%d
+			OR LOWER(target) LIKE $%d
+			OR LOWER(target) = $%d
+			OR LOWER(target) = $%d
+			OR LOWER(target) LIKE $%d
+		)`, idx, idx+1, idx+2, idx+3, idx+4, idx+5, idx+6, idx+7, idx+8))
+		args = append(args,
+			t,
+			t+":%",
+			"http://"+t+"/%",
+			"https://"+t+"/%",
+			"http://"+t+":%",
+			"https://"+t+":%",
+			"http://"+t,
+			"https://"+t,
+			"["+t+"]%",
+		)
+		idx += 9
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, fmt.Sprintf("protocol = $%d", idx))
@@ -268,7 +289,7 @@ func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter
 	return out, rows.Err()
 }
 
-// SaveDiagReport persists a diagnostic report record.
+// SaveDiagReport persists a new diagnostic report record and rejects duplicate ReportIDs.
 func (p *PostgresStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord) error {
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
@@ -284,15 +305,20 @@ func (p *PostgresStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-		ON CONFLICT (report_id) DO UPDATE SET
-			overall_status=EXCLUDED.overall_status,
-			scope=EXCLUDED.scope,
-			verdict_codes_json=EXCLUDED.verdict_codes_json,
-			report_json=EXCLUDED.report_json,
-			diff_json=EXCLUDED.diff_json
 	`, rec.ReportID, rec.ProfileName, rec.Region, rec.Country, rec.ASN, rec.ISP,
 		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
+	if err != nil && isPostgresUniqueErr(err) {
+		return ErrReportAlreadyExists
+	}
 	return err
+}
+
+func isPostgresUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "23505") || strings.Contains(msg, "duplicate key")
 }
 
 // GetDiagReport fetches a single report by ID.

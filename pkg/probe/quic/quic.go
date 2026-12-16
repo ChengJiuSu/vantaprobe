@@ -29,6 +29,7 @@ var safeH3Headers = []string{
 	"Via",
 	"Alt-Svc",
 	"Content-Type",
+	"Location",
 	"X-Served-By",
 	"X-Amz-Cf-Pop",
 }
@@ -119,13 +120,14 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	defer cancel()
 
 	start := time.Now()
+	safeURL := probe.SanitizeURL(targetURL)
 	details := &model.QUICDetails{
-		URL:        targetURL,
+		URL:        safeURL,
 		ServerName: serverName,
 	}
 	res := &model.ProbeResult{
 		Protocol:  p.Name(),
-		Target:    targetURL,
+		Target:    safeURL,
 		IPVersion: req.IPVersion,
 		Timestamp: start.UTC(),
 		QUIC:      details,
@@ -219,7 +221,7 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		res.DurationMS = probe.DurationMS(time.Since(start))
 		res.Success = false
 		res.ErrorCode = classifyQUICError(err)
-		res.ErrorMessage = err.Error()
+		res.ErrorMessage = probe.SanitizeTextURLs(err.Error())
 		return res, nil
 	}
 	defer httpResp.Body.Close()
@@ -228,9 +230,20 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	details.HTTP3StatusCode = httpResp.StatusCode
 	details.SafeHeaders = extractSafeH3Headers(httpResp.Header)
 
-	n, _ := io.Copy(io.Discard, io.LimitReader(httpResp.Body, 16*1024))
+	n, readErr := io.Copy(io.Discard, io.LimitReader(httpResp.Body, 16*1024))
 	details.BytesRead = n
 	res.DurationMS = probe.DurationMS(time.Since(start))
+
+	if readErr != nil {
+		res.Success = false
+		if n > 0 {
+			res.ErrorCode = model.ErrHTTPBodyStall
+		} else {
+			res.ErrorCode = model.ErrHTTPTTFBTimeout
+		}
+		res.ErrorMessage = probe.SanitizeTextURLs(readErr.Error())
+		return res, nil
+	}
 
 	if !isExpectedH3Status(httpResp.StatusCode, opts.ExpectedStatuses) {
 		res.Success = false
@@ -247,6 +260,9 @@ func extractSafeH3Headers(h http.Header) map[string]string {
 	out := make(map[string]string)
 	for _, k := range safeH3Headers {
 		if v := h.Get(k); v != "" {
+			if strings.EqualFold(k, "Location") {
+				v = probe.SanitizeURL(v)
+			}
 			out[k] = v
 		}
 	}

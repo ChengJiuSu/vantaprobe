@@ -43,6 +43,7 @@ func newProbeCmd() *cobra.Command {
 		pmtuMin         int
 		pmtuMax         int
 		pmtuExpectReply bool
+		pmtuLocalOnly   bool
 		geoipASN        string
 		geoipCity       string
 	)
@@ -125,9 +126,10 @@ func newProbeCmd() *cobra.Command {
 					PreferMode: mtrMode,
 				},
 				PMTU: &model.PMTURequestOptions{
-					MinMTU:      pmtuMin,
-					MaxMTU:      pmtuMax,
-					ExpectReply: pmtuExpectReply,
+					MinMTU:          pmtuMin,
+					MaxMTU:          pmtuMax,
+					ExpectReply:     pmtuExpectReply,
+					LocalKernelOnly: pmtuLocalOnly || !pmtuExpectReply,
 				},
 			}
 
@@ -176,7 +178,8 @@ func newProbeCmd() *cobra.Command {
 	f.StringVar(&mtrMode, "mtr-mode", "", "MTR: probe mode (icmp or tcp-fallback)")
 	f.IntVar(&pmtuMin, "pmtu-min", 1280, "PMTU: minimum MTU search bound")
 	f.IntVar(&pmtuMax, "pmtu-max", 1500, "PMTU: maximum MTU search bound")
-	f.BoolVar(&pmtuExpectReply, "pmtu-expect-reply", false, "PMTU: wait for UDP echo reply at each size")
+	f.BoolVar(&pmtuExpectReply, "pmtu-expect-reply", true, "PMTU: wait for UDP echo reply at each size (default true)")
+	f.BoolVar(&pmtuLocalOnly, "pmtu-local-only", false, "PMTU: only check local kernel EMSGSIZE without waiting for remote echo (degraded)")
 	f.StringVar(&geoipASN, "geoip-asn", "", "Optional path to MaxMind GeoLite2-ASN.mmdb")
 	f.StringVar(&geoipCity, "geoip-city", "", "Optional path to MaxMind GeoLite2-City.mmdb")
 

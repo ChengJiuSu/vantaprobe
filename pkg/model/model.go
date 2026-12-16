@@ -32,6 +32,7 @@ const (
 	ErrUDPTimeout         ErrorCode = "UDP_TIMEOUT"
 	ErrUDPHighLoss        ErrorCode = "UDP_HIGH_LOSS"
 	ErrPMTUReduced        ErrorCode = "PMTU_REDUCED"
+	ErrPMTUUnverifiable   ErrorCode = "PMTU_UNVERIFIABLE"
 	ErrPrivilegeDegraded  ErrorCode = "PRIVILEGE_DEGRADED"
 )
 
@@ -135,8 +136,12 @@ type MTRRequestOptions struct {
 type PMTURequestOptions struct {
 	MinMTU int `json:"min_mtu,omitempty" yaml:"min_mtu,omitempty"`
 	MaxMTU int `json:"max_mtu,omitempty" yaml:"max_mtu,omitempty"`
-	// ExpectReply requires an echo reply at each candidate size (ideal for local echo/blackhole tests).
+	// ExpectReply is kept for schema compatibility; end-to-end reply verification is enabled by default
+	// unless LocalKernelOnly is explicitly set to true.
 	ExpectReply bool `json:"expect_reply,omitempty" yaml:"expect_reply,omitempty"`
+	// LocalKernelOnly skips waiting for remote UDP echo replies (only detects local interface EMSGSIZE;
+	// sets CapabilityDegraded=true because silent upstream blackholes cannot be detected without replies).
+	LocalKernelOnly bool `json:"local_kernel_only,omitempty" yaml:"local_kernel_only,omitempty"`
 }
 
 // ProbeResult is the structured output of any Prober implementation.
@@ -308,8 +313,9 @@ type PMTUDetails struct {
 	MaxMTU             int        `json:"max_mtu"`
 	DiscoveredMTU      int        `json:"discovered_mtu"`
 	HeaderOverhead     int        `json:"header_overhead"`
-	Method             string     `json:"method"` // "udp-df", "udp-echo"
+	Method             string     `json:"method"` // "udp-df-local-only", "udp-echo"
 	CapabilityDegraded bool       `json:"capability_degraded,omitempty"`
+	Unverifiable       bool       `json:"unverifiable,omitempty"`
 	Steps              []PMTUStep `json:"steps,omitempty"`
 }
 

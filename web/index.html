@@ -145,6 +145,7 @@
     </div>
   </div>
   <div class="controls">
+    <input id="adminToken" type="password" placeholder="Admin Token (if set)" style="width:170px;" />
     <select id="langSelect">
       <option value="en">English</option>
       <option value="zh">中文</option>
@@ -315,7 +316,17 @@ function applyLang(lang) {
 
 function esc(s) {
   return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getAdminToken() {
+  const top = document.getElementById("adminToken");
+  const disp = document.getElementById("dToken");
+  return (top && top.value.trim()) || (disp && disp.value.trim()) || "";
 }
 
 function statusBadge(val) {
@@ -327,7 +338,14 @@ function statusBadge(val) {
 }
 
 async function fetchJSON(url, opts) {
-  const res = await fetch(url, opts);
+  const options = Object.assign({}, opts || {});
+  const headers = Object.assign({}, options.headers || {});
+  const tok = getAdminToken();
+  if (tok && !headers["Authorization"]) {
+    headers["Authorization"] = "Bearer " + tok;
+  }
+  options.headers = headers;
+  const res = await fetch(url, options);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
   return data;
@@ -384,7 +402,7 @@ async function loadAll() {
     const reports = reportsResp.reports || [];
     document.getElementById("reportsTable").innerHTML = reports.length === 0
       ? `<tr><td colspan="8" class="empty">No player diagnostic reports uploaded yet. Run: vantaprobe diag --profile ... --upload http://...</td></tr>`
-      : reports.map(r => `<tr class="clickable" onclick="inspectReport('${esc(r.report_id)}')">
+      : reports.map(r => `<tr class="clickable" data-report-id="${esc(r.report_id)}">
           <td class="mono">${esc(r.report_id)}</td>
           <td>${esc(r.profile_name)}</td>
           <td>${esc(r.country || "-")} / <span class="mono">AS${esc(r.asn || 0)}</span></td>
@@ -398,6 +416,13 @@ async function loadAll() {
     console.error("refresh error:", err);
   }
 }
+
+document.getElementById("reportsTable").addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-report-id]");
+  if (row && row.dataset.reportId) {
+    inspectReport(row.dataset.reportId);
+  }
+});
 
 async function inspectReport(id) {
   const box = document.getElementById("reportDetail");

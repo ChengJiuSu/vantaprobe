@@ -68,7 +68,7 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		LocalResolver: "system",
 	}
 	if opts.Resolver != "" {
-		details.LocalResolver = opts.Resolver
+		details.LocalResolver = probe.SanitizeURL(opts.Resolver)
 	}
 
 	res := &model.ProbeResult{
@@ -99,10 +99,10 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		ctrlStart := time.Now()
 		var ctrlOutcome queryOutcome
 		if opts.ControlDoHURL != "" {
-			details.ControlResolver = opts.ControlDoHURL
+			details.ControlResolver = probe.SanitizeURL(opts.ControlDoHURL)
 			ctrlOutcome = p.queryDoH(probeCtx, host, opts.ControlDoHURL, recTypes, timeout)
 		} else {
-			details.ControlResolver = opts.ControlResolver
+			details.ControlResolver = probe.SanitizeURL(opts.ControlResolver)
 			ctrlOutcome = p.queryResolver(probeCtx, host, opts.ControlResolver, opts.UseTCP, recTypes, timeout)
 		}
 		details.ControlDurationMS = probe.DurationMS(time.Since(ctrlStart))
@@ -129,7 +129,7 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	if localOutcome.err != nil && len(details.LocalIPs) == 0 {
 		res.Success = false
 		res.ErrorCode = localOutcome.errCode
-		res.ErrorMessage = localOutcome.err.Error()
+		res.ErrorMessage = probe.SanitizeTextURLs(localOutcome.err.Error())
 		return res, nil
 	}
 

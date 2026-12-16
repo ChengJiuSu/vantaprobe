@@ -136,29 +136,37 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 	// 4. Layer 4.5 / TLS DPI SNI RST or Drop & Certificate MITM
 	if res.TLS != nil && !res.TLS.Success && res.TLS.TLS != nil {
 		td := res.TLS.TLS
-		tcpOK := (res.TCPv4 != nil && res.TCPv4.Success) || (td.TCPConnectMS > 0 && !isTCPDialCode(res.TLS.ErrorCode))
+		tcpOK := (res.TCPv4 != nil && res.TCPv4.Success) || (res.TCPv6 != nil && res.TCPv6.Success) || (td.TCPConnectMS > 0 && !isTCPDialCode(res.TLS.ErrorCode))
 
 		if tcpOK && (res.TLS.ErrorCode == model.ErrTLSHandshakeRST || res.TLS.ErrorCode == model.ErrTLSHandshakeEOF || res.TLS.ErrorCode == model.ErrTLSHandshakeTimeout) {
-			ev := []string{
-				fmt.Sprintf("TCP connected to %s in %.2fms", td.RemoteAddr, td.TCPConnectMS),
-				fmt.Sprintf("TLS ClientHello for SNI=%q failed with %s: %s", td.ServerName, res.TLS.ErrorCode, res.TLS.ErrorMessage),
+			// Guard against false-positive DPI classification:
+			// 1) If a control SNI was probed and ALSO failed (!TLSResponded), the fault is not SNI-specific DPI.
+			// 2) A plain TLS timeout without a passing control SNI has insufficient evidence for SNI DPI.
+			corroboratedDPI := td.ControlSNIResult != nil && td.ControlSNIResult.TLSResponded
+			uncorroboratedRST := td.ControlSNIResult == nil && (res.TLS.ErrorCode == model.ErrTLSHandshakeRST || res.TLS.ErrorCode == model.ErrTLSHandshakeEOF)
+
+			if corroboratedDPI || uncorroboratedRST {
+				ev := []string{
+					fmt.Sprintf("TCP connected to %s in %.2fms", td.RemoteAddr, td.TCPConnectMS),
+					fmt.Sprintf("TLS ClientHello for SNI=%q failed with %s: %s", td.ServerName, res.TLS.ErrorCode, res.TLS.ErrorMessage),
+				}
+				conf := 0.75
+				if corroboratedDPI {
+					conf = 0.96
+					ev = append(ev, fmt.Sprintf("control SNI=%q on the exact same IP received a valid TLS response in %.2fms (strong SNI-DPI signature)", td.ControlSNIResult.ControlSNI, td.ControlSNIResult.HandshakeMS))
+				}
+				verdicts = append(verdicts, model.Verdict{
+					Code:       model.VerdictTLSDPISNIRST,
+					Severity:   model.SeverityCritical,
+					Confidence: conf,
+					Summary:    fmt.Sprintf("TLS DPI/SNI interference detected for %s (%s)", td.ServerName, res.TLS.ErrorCode),
+					Evidence:   ev,
+					Recommendations: []string{
+						"Migrate login/patch endpoints off flagged shared CDN SNIs or blocked cloud IP pools",
+						"Deploy a regional dedicated domain/ingress for affected ISP/ASN cohorts (common under RU TSPU)",
+					},
+				})
 			}
-			conf := 0.78
-			if td.ControlSNIResult != nil && td.ControlSNIResult.TLSResponded {
-				conf = 0.96
-				ev = append(ev, fmt.Sprintf("control SNI=%q on the exact same IP received a valid TLS response in %.2fms (strong SNI-DPI signature)", td.ControlSNIResult.ControlSNI, td.ControlSNIResult.HandshakeMS))
-			}
-			verdicts = append(verdicts, model.Verdict{
-				Code:       model.VerdictTLSDPISNIRST,
-				Severity:   model.SeverityCritical,
-				Confidence: conf,
-				Summary:    fmt.Sprintf("TLS DPI/SNI interference detected for %s (%s)", td.ServerName, res.TLS.ErrorCode),
-				Evidence:   ev,
-				Recommendations: []string{
-					"Migrate login/patch endpoints off flagged shared CDN SNIs or blocked cloud IP pools",
-					"Deploy a regional dedicated domain/ingress for affected ISP/ASN cohorts (common under RU TSPU)",
-				},
-			})
 		} else if res.TLS.ErrorCode == model.ErrTLSCertInvalid {
 			conf := 0.85
 			ev := []string{
@@ -226,12 +234,13 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 				},
 			})
 		} else if (hd.StatusCode >= 500 && hd.StatusCode < 600) || res.HTTP.ErrorCode == model.ErrHTTPTTFBTimeout {
-			// Only emit origin error if lower layers did not already identify a root cause.
-			if len(verdicts) == 0 {
+			// A low-severity warning (e.g. IPV6_BROKEN_DUALSTACK) must NEVER suppress a critical origin error.
+			// An explicit HTTP 5xx response always proves an origin/CDN failure regardless of lower-layer warnings.
+			if (hd.StatusCode >= 500 && hd.StatusCode < 600) || !hasCriticalVerdict(verdicts) {
 				verdicts = append(verdicts, model.Verdict{
 					Code:       model.VerdictL7OriginError,
 					Severity:   model.SeverityCritical,
-					Confidence: 0.82,
+					Confidence: 0.85,
 					Summary:    fmt.Sprintf("Server or CDN origin error (status=%d, code=%s) for %s", hd.StatusCode, res.HTTP.ErrorCode, res.Target.Host),
 					Evidence: []string{
 						fmt.Sprintf("HTTP %s failed: status=%d error=%s (%s)", hd.URL, hd.StatusCode, res.HTTP.ErrorCode, res.HTTP.ErrorMessage),
@@ -306,21 +315,22 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 		}
 	}
 
-	// 6. Finalize: Healthy vs Unknown Failure fallback
+	// 6. Finalize: Ensure warnings never mask an unclassified critical probe failure.
+	if !hasCriticalVerdict(verdicts) && anyCriticalProbeFailed(res) {
+		verdicts = append(verdicts, model.Verdict{
+			Code:       model.VerdictUnknownFailure,
+			Severity:   model.SeverityCritical,
+			Confidence: 0.50,
+			Summary:    fmt.Sprintf("Unclassified network failure reaching %s", res.Target.Host),
+			Evidence:   collectFailureStrings(res),
+			Recommendations: []string{
+				"Inspect raw probe details in JSON report and compare with healthy PoP baseline in the same region/ASN",
+			},
+		})
+		return verdicts, false
+	}
+
 	if len(verdicts) == 0 {
-		if anyCriticalProbeFailed(res) {
-			verdicts = append(verdicts, model.Verdict{
-				Code:       model.VerdictUnknownFailure,
-				Severity:   model.SeverityCritical,
-				Confidence: 0.50,
-				Summary:    fmt.Sprintf("Unclassified network failure reaching %s", res.Target.Host),
-				Evidence:   collectFailureStrings(res),
-				Recommendations: []string{
-					"Inspect raw probe details in JSON report and compare with healthy PoP baseline in the same region/ASN",
-				},
-			})
-			return verdicts, false
-		}
 		verdicts = append(verdicts, model.Verdict{
 			Code:       model.VerdictHealthy,
 			Severity:   model.SeverityInfo,
@@ -330,14 +340,16 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 		return verdicts, true
 	}
 
-	healthy := true
+	return verdicts, !hasCriticalVerdict(verdicts)
+}
+
+func hasCriticalVerdict(verdicts []model.Verdict) bool {
 	for _, v := range verdicts {
 		if v.Severity == model.SeverityCritical {
-			healthy = false
-			break
+			return true
 		}
 	}
-	return verdicts, healthy
+	return false
 }
 
 func hasVerdict(verdicts []model.Verdict, code model.VerdictCode) bool {
@@ -394,9 +406,14 @@ func anyCriticalProbeFailed(res *model.TargetDiagResult) bool {
 		return true
 	}
 	if res.QUIC != nil && !res.QUIC.Success {
-		return true
+		tcpOrHTTPOK := (res.TCPv4 != nil && res.TCPv4.Success) || (res.HTTP != nil && res.HTTP.Success)
+		if !tcpOrHTTPOK {
+			return true
+		}
 	}
-	if res.PMTU != nil && !res.PMTU.Success {
+	// PMTU_UNVERIFIABLE means the endpoint does not reply to UDP echo (e.g., standard HTTP server);
+	// do not treat unverifiable PMTU as a critical network outage.
+	if res.PMTU != nil && !res.PMTU.Success && res.PMTU.ErrorCode != model.ErrPMTUUnverifiable {
 		return true
 	}
 	return false
@@ -426,9 +443,12 @@ func analyzeMTR(host string, m *model.MTRDetails) *model.Verdict {
 
 	var evidence []string
 
-	// A. Sustained transit loss check: destination MUST also experience >= 3% loss.
+	// A. Sustained transit loss check: ONLY evaluate when the actual destination was reached!
+	// If the target did not respond, the last responding hop is an intermediate router that may
+	// rate-limit ICMP (CoPP) and MUST NOT be mistaken for end-to-end transit loss.
 	dest := responding[len(responding)-1]
-	if dest.LossPercent >= 3.0 {
+	reachedDest := m.ReachedTarget && dest.IP != "" && (m.RemoteIP == "" || dest.IP == m.RemoteIP)
+	if reachedDest && dest.LossPercent >= 3.0 {
 		onset := dest
 		for i := len(responding) - 1; i >= 0; i-- {
 			if responding[i].LossPercent >= 3.0 {
@@ -444,7 +464,7 @@ func analyzeMTR(host string, m *model.MTRDetails) *model.Verdict {
 	}
 
 	// B. Cross-continent detour check (e.g., SEA -> US -> SEA) or large ASN-boundary RTT spike.
-	if detourEv := detectRouteDetour(responding); detourEv != "" {
+	if detourEv := detectRouteDetour(responding, reachedDest); detourEv != "" {
 		evidence = append(evidence, detourEv)
 	}
 
@@ -454,7 +474,7 @@ func analyzeMTR(host string, m *model.MTRDetails) *model.Verdict {
 
 	sev := model.SeverityWarning
 	conf := 0.85
-	if dest.LossPercent >= 10.0 {
+	if reachedDest && dest.LossPercent >= 10.0 {
 		sev = model.SeverityCritical
 		conf = 0.90
 	}
@@ -471,7 +491,7 @@ func analyzeMTR(host string, m *model.MTRDetails) *model.Verdict {
 	}
 }
 
-func detectRouteDetour(hops []model.MTRHop) string {
+func detectRouteDetour(hops []model.MTRHop, reachedDest bool) string {
 	seaCountries := map[string]bool{"ID": true, "VN": true, "PH": true, "TH": true, "MY": true, "SG": true}
 	firstCountry := ""
 	lastCountry := ""
@@ -502,7 +522,7 @@ func detectRouteDetour(hops []model.MTRHop) string {
 
 	// Detect sharp RTT jump (>= 120ms) across an ASN boundary persisting to destination (>= 160ms).
 	dest := hops[len(hops)-1]
-	if dest.AvgMS >= 160.0 {
+	if reachedDest && dest.AvgMS >= 160.0 {
 		for i := 1; i < len(hops); i++ {
 			if hops[i].ASNChanged && hops[i-1].AvgMS > 0 && (hops[i].AvgMS-hops[i-1].AvgMS) >= 120.0 {
 				return fmt.Sprintf("sharp RTT jump (+%.1fms) at ASN boundary hop %d (%s AS%d %s -> %s AS%d %s)",

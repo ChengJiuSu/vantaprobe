@@ -95,13 +95,14 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	defer cancel()
 
 	start := time.Now()
+	safeURL := probe.SanitizeURL(rawURL)
 	details := &model.HTTPDetails{
-		URL:    rawURL,
+		URL:    safeURL,
 		Method: method,
 	}
 	res := &model.ProbeResult{
 		Protocol:  p.Name(),
-		Target:    rawURL,
+		Target:    safeURL,
 		IPVersion: req.IPVersion,
 		Timestamp: start.UTC(),
 		HTTP:      details,
@@ -265,7 +266,7 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		details.TotalMS = res.DurationMS
 		res.Success = false
 		res.ErrorCode = classifyHTTPDoError(err, snapTCPConnected, snapTLSFailed, snapWroteReq)
-		res.ErrorMessage = err.Error()
+		res.ErrorMessage = probe.SanitizeTextURLs(err.Error())
 		return res, nil
 	}
 	defer httpResp.Body.Close()
@@ -297,7 +298,7 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		} else {
 			res.ErrorCode = model.ErrHTTPFailed
 		}
-		res.ErrorMessage = readErr.Error()
+		res.ErrorMessage = probe.SanitizeTextURLs(readErr.Error())
 		return res, nil
 	}
 
@@ -353,6 +354,9 @@ func extractSafeHeaders(h http.Header) map[string]string {
 	out := make(map[string]string)
 	for _, key := range safeHeaderAllowlist {
 		if val := h.Get(key); val != "" {
+			if strings.EqualFold(key, "Location") {
+				val = probe.SanitizeURL(val)
+			}
 			out[key] = val
 		}
 	}

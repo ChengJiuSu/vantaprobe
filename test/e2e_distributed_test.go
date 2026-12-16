@@ -152,7 +152,7 @@ func TestEndToEnd_DistributedServerAgentsBaselineDiffAndAlerting(t *testing.T) {
 
 	// 6. Upload 2 failing player reports from RU AS12389 -> expect ISP_REGIONAL_OUTAGE, IP anonymization, and Lark alert on 2nd report!
 	var resp1, resp2 server.UploadReportResponse
-	resp1 = uploadReportAPI(t, httpSrv.URL, "95.165.42.77", "RU", "12389", "Rostelecom", makeFailingReport("VP-20261216-R001"))
+	resp1 = uploadReportAPI(t, httpSrv.URL, "95.165.42.77", "RU", "12389", "Rostelecom", makeFailingReport("VP-20261216-R001", dpiPort))
 	if resp1.ClientIPAnon != "95.165.42.0/24" {
 		t.Fatalf("expected /24 anonymized client IP, got %q", resp1.ClientIPAnon)
 	}
@@ -163,13 +163,13 @@ func TestEndToEnd_DistributedServerAgentsBaselineDiffAndAlerting(t *testing.T) {
 		t.Fatalf("did not expect alert before threshold=2")
 	}
 
-	resp2 = uploadReportAPI(t, httpSrv.URL, "95.165.42.88", "RU", "12389", "Rostelecom", makeFailingReport("VP-20261216-R002"))
+	resp2 = uploadReportAPI(t, httpSrv.URL, "95.165.42.88", "RU", "12389", "Rostelecom", makeFailingReport("VP-20261216-R002", dpiPort))
 	if !resp2.AlertFired {
 		t.Fatalf("expected ASN aggregation alert to fire on 2nd report")
 	}
 
 	// 7. Upload failing player report from healthy EU AS3320 -> expect SINGLE_USER_LOCAL!
-	respEU := uploadReportAPI(t, httpSrv.URL, "84.150.10.22", "DE", "3320", "DTAG", makeFailingReport("VP-20261216-E001"))
+	respEU := uploadReportAPI(t, httpSrv.URL, "84.150.10.22", "DE", "3320", "DTAG", makeFailingReport("VP-20261216-E001", okPort))
 	if respEU.Scope != server.ScopeSingleUserLocal {
 		t.Fatalf("expected scope %s for isolated EU user, got %s (diff=%+v)", server.ScopeSingleUserLocal, respEU.Scope, respEU.Diff)
 	}
@@ -194,7 +194,7 @@ func TestEndToEnd_DistributedServerAgentsBaselineDiffAndAlerting(t *testing.T) {
 	}
 }
 
-func makeFailingReport(id string) model.DiagReport {
+func makeFailingReport(id string, port int) model.DiagReport {
 	return model.DiagReport{
 		SchemaVersion: model.SchemaVersion,
 		ReportID:      id,
@@ -203,7 +203,7 @@ func makeFailingReport(id string) model.DiagReport {
 		OverallStatus: "CRITICAL",
 		Results: []model.TargetDiagResult{
 			{
-				Target:  model.DiagTarget{Name: "login", Host: "login.game.test", Port: 443},
+				Target:  model.DiagTarget{Name: "login", Host: "login.game.test", Port: port},
 				Healthy: false,
 				Verdicts: []model.Verdict{
 					{Code: model.VerdictTLSDPISNIRST, Severity: model.SeverityCritical, Confidence: 0.96},

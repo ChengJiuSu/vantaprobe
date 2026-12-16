@@ -205,8 +205,29 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 		args    []any
 	)
 	if filter.Target != "" {
-		clauses = append(clauses, "(target = ? OR target LIKE ?)")
-		args = append(args, filter.Target, "%"+filter.Target+"%")
+		t := strings.ToLower(strings.TrimSpace(filter.Target))
+		clauses = append(clauses, `(
+			LOWER(target) = ?
+			OR LOWER(target) LIKE ?
+			OR LOWER(target) LIKE ?
+			OR LOWER(target) LIKE ?
+			OR LOWER(target) LIKE ?
+			OR LOWER(target) LIKE ?
+			OR LOWER(target) = ?
+			OR LOWER(target) = ?
+			OR LOWER(target) LIKE ?
+		)`)
+		args = append(args,
+			t,
+			t+":%",
+			"http://"+t+"/%",
+			"https://"+t+"/%",
+			"http://"+t+":%",
+			"https://"+t+":%",
+			"http://"+t,
+			"https://"+t,
+			"["+t+"]%",
+		)
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, "protocol = ?")
@@ -264,7 +285,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 	return out, rows.Err()
 }
 
-// SaveDiagReport inserts or replaces a diagnostic report record.
+// SaveDiagReport inserts a new diagnostic report record and rejects duplicate ReportIDs.
 func (s *SQLiteStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord) error {
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
@@ -278,11 +299,22 @@ func (s *SQLiteStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord) 
 		vcJSON = string(b)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at)
+		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, rec.ReportID, rec.ProfileName, rec.Region, rec.Country, rec.ASN, rec.ISP,
 		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
+	if err != nil && isSQLiteUniqueErr(err) {
+		return ErrReportAlreadyExists
+	}
 	return err
+}
+
+func isSQLiteUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint failed") || strings.Contains(msg, "primary key constraint failed")
 }
 
 // GetDiagReport retrieves a single diagnostic report by ReportID.

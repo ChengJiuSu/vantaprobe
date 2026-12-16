@@ -2,12 +2,16 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,7 +123,23 @@ type asnIncidentCluster struct {
 	LatestScope string `json:"latest_scope,omitempty"`
 }
 
+var safeReportIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func (s *Server) requireAdminAuth(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.AdminToken == "" {
+		return true
+	}
+	if checkBearerOrQueryToken(r, s.cfg.AdminToken) {
+		return true
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized admin token"})
+	return false
+}
+
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminAuth(w, r) {
+		return
+	}
 	agents, _ := s.store.ListAgents(r.Context())
 	probes, _ := s.store.ListProbeRuns(r.Context(), storage.ProbeRunFilter{
 		Since: time.Now().UTC().Add(-1 * time.Hour),
@@ -199,6 +219,9 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminAuth(w, r) {
+		return
+	}
 	agents, err := s.store.ListAgents(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -220,8 +243,7 @@ type dispatchRequest struct {
 }
 
 func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.AdminToken != "" && !checkBearerOrQueryToken(r, s.cfg.AdminToken) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized admin token"})
+	if !s.requireAdminAuth(w, r) {
 		return
 	}
 
@@ -255,6 +277,9 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListProbes(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminAuth(w, r) {
+		return
+	}
 	q := r.URL.Query()
 	filter := storage.ProbeRunFilter{
 		Target:   q.Get("target"),
@@ -310,11 +335,15 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if report.ReportID == "" {
-		report.ReportID = fmt.Sprintf("VP-%s-%s", time.Now().UTC().Format("20060102"), strings.ToUpper(newTaskID()[4:8]))
+		report.ReportID = generateServerReportID(time.Now().UTC())
+	} else if !safeReportIDPattern.MatchString(report.ReportID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid report_id format: only alphanumeric, '.', '_', '-' up to 64 chars allowed"})
+		return
 	}
 	if report.OverallStatus == "" {
 		report.OverallStatus = "UNKNOWN"
 	}
+	sanitizeDiagReport(&report)
 
 	// Resolve client network context (GeoIP + privacy anonymization).
 	clientIP := extractClientIP(r)
@@ -380,6 +409,10 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:     time.Now().UTC(),
 	}
 	if err := s.store.SaveDiagReport(r.Context(), rec); err != nil {
+		if errors.Is(err, storage.ErrReportAlreadyExists) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "report_id already exists"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist report failed: " + err.Error()})
 		return
 	}
@@ -434,6 +467,9 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminAuth(w, r) {
+		return
+	}
 	limit := 50
 	if limStr := r.URL.Query().Get("limit"); limStr != "" {
 		if v, err := strconv.Atoi(limStr); err == nil && v > 0 {
@@ -452,6 +488,9 @@ func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetReport(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminAuth(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	rec, err := s.store.GetDiagReport(r.Context(), id)
 	if err != nil {
@@ -502,4 +541,88 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func generateServerReportID(ts time.Time) string {
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	return fmt.Sprintf("VP-%s-%s", ts.UTC().Format("20060102"), strings.ToUpper(hex.EncodeToString(buf)))
+}
+
+func sanitizeDiagReport(r *model.DiagReport) {
+	if r == nil {
+		return
+	}
+	r.Client.LocalResolver = probe.SanitizeURL(r.Client.LocalResolver)
+	for i := range r.Results {
+		res := &r.Results[i]
+		res.Target.URL = probe.SanitizeURL(res.Target.URL)
+		for _, pr := range []*model.ProbeResult{res.DNS, res.TCPv4, res.TCPv6, res.TLS, res.HTTP, res.UDP, res.QUIC, res.MTR, res.PMTU} {
+			sanitizeProbeResult(pr)
+		}
+		for j := range res.Verdicts {
+			res.Verdicts[j].Summary = probe.SanitizeTextURLs(res.Verdicts[j].Summary)
+			for k := range res.Verdicts[j].Evidence {
+				res.Verdicts[j].Evidence[k] = probe.SanitizeTextURLs(res.Verdicts[j].Evidence[k])
+			}
+		}
+	}
+}
+
+func sanitizeProbeResult(pr *model.ProbeResult) {
+	if pr == nil {
+		return
+	}
+	if strings.Contains(pr.Target, "://") {
+		pr.Target = probe.SanitizeURL(pr.Target)
+	}
+	pr.ErrorMessage = probe.SanitizeTextURLs(pr.ErrorMessage)
+	if pr.DNS != nil {
+		pr.DNS.LocalResolver = probe.SanitizeURL(pr.DNS.LocalResolver)
+		pr.DNS.ControlResolver = probe.SanitizeURL(pr.DNS.ControlResolver)
+		pr.DNS.DivergenceReason = probe.SanitizeTextURLs(pr.DNS.DivergenceReason)
+	}
+	if pr.HTTP != nil {
+		pr.HTTP.URL = probe.SanitizeURL(pr.HTTP.URL)
+		pr.HTTP.SafeHeaders = sanitizeHeaderMap(pr.HTTP.SafeHeaders)
+	}
+	if pr.QUIC != nil {
+		pr.QUIC.URL = probe.SanitizeURL(pr.QUIC.URL)
+		pr.QUIC.SafeHeaders = sanitizeHeaderMap(pr.QUIC.SafeHeaders)
+	}
+}
+
+var allowedSafeReportHeaders = map[string]bool{
+	"server":          true,
+	"cf-ray":          true,
+	"x-cache":         true,
+	"via":             true,
+	"alt-svc":         true,
+	"content-type":    true,
+	"location":        true,
+	"x-served-by":     true,
+	"x-amz-cf-pop":    true,
+	"x-amz-cf-id":     true,
+	"x-edge-location": true,
+}
+
+func sanitizeHeaderMap(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	cleaned := make(map[string]string)
+	for k, v := range headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if !allowedSafeReportHeaders[lk] {
+			continue
+		}
+		if lk == "location" {
+			v = probe.SanitizeURL(v)
+		}
+		cleaned[k] = v
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	return cleaned
 }

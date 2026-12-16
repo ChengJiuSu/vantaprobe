@@ -133,8 +133,10 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 }
 
 func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt model.DiagTarget, timeout time.Duration) model.TargetDiagResult {
+	sanitizedTarget := tgt
+	sanitizedTarget.URL = probe.SanitizeURL(tgt.URL)
 	out := model.TargetDiagResult{
-		Target: tgt,
+		Target: sanitizedTarget,
 	}
 
 	dnsProber, hasDNS := r.Registry.Get("dns")
@@ -178,21 +180,19 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 			Timeout:  timeout,
 			DNS:      dnsOpts,
 		})
-		if err == nil && res != nil {
-			out.DNS = res
-			if res.DNS != nil && resolvedV4 == "" && resolvedV6 == "" {
-				for _, ipStr := range res.DNS.LocalIPs {
-					if probe.DetectIPVersion(ipStr) == model.IPVersion4 && resolvedV4 == "" {
-						resolvedV4 = ipStr
-					} else if probe.DetectIPVersion(ipStr) == model.IPVersion6 && resolvedV6 == "" {
-						resolvedV6 = ipStr
-					}
+		out.DNS = probeResultOrError("dns", tgt.Host, res, err)
+		if out.DNS != nil && out.DNS.DNS != nil && resolvedV4 == "" && resolvedV6 == "" {
+			for _, ipStr := range out.DNS.DNS.LocalIPs {
+				if probe.DetectIPVersion(ipStr) == model.IPVersion4 && resolvedV4 == "" {
+					resolvedV4 = ipStr
+				} else if probe.DetectIPVersion(ipStr) == model.IPVersion6 && resolvedV6 == "" {
+					resolvedV6 = ipStr
 				}
 			}
 		}
 	}
 
-	// Step 2: Explicit L4 TCP probes (IPv4 and optional IPv6 dual-stack).
+	// Step 2: Explicit L4 TCP probes (IPv4 and IPv6; always probe IPv6 for IPv6-only targets).
 	if hasTCP {
 		if resolvedV4 != "" || (resolvedV6 == "" && (out.DNS == nil || out.DNS.Success)) {
 			res, err := tcpProber.Probe(ctx, model.ProbeRequest{
@@ -203,14 +203,12 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				IPVersion: model.IPVersion4,
 				ResolveIP: resolvedV4,
 			})
-			if err == nil && res != nil {
-				out.TCPv4 = res
-				if resolvedV4 == "" && res.ResolvedIP != "" {
-					resolvedV4 = res.ResolvedIP
-				}
+			out.TCPv4 = probeResultOrError("tcp", tgt.Host, res, err)
+			if resolvedV4 == "" && out.TCPv4 != nil && out.TCPv4.ResolvedIP != "" {
+				resolvedV4 = out.TCPv4.ResolvedIP
 			}
 		}
-		if tgt.CheckDualStack && resolvedV6 != "" {
+		if resolvedV6 != "" && (tgt.CheckDualStack || resolvedV4 == "") {
 			res, err := tcpProber.Probe(ctx, model.ProbeRequest{
 				Protocol:  "tcp",
 				Target:    tgt.Host,
@@ -219,9 +217,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				IPVersion: model.IPVersion6,
 				ResolveIP: resolvedV6,
 			})
-			if err == nil && res != nil {
-				out.TCPv6 = res
-			}
+			out.TCPv6 = probeResultOrError("tcp", tgt.Host, res, err)
 		}
 	}
 
@@ -247,9 +243,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				InsecureSkipVerify: tgt.InsecureSkipVerify,
 			},
 		})
-		if err == nil && res != nil {
-			out.TLS = res
-		}
+		out.TLS = probeResultOrError("tls", tgt.Host, res, err)
 	}
 
 	// Step 4: L7 HTTP/HTTPS probe (including optional 16KB stall check).
@@ -265,9 +259,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				InsecureSkipVerify: tgt.InsecureSkipVerify,
 			},
 		})
-		if err == nil && res != nil {
-			out.HTTP = res
-		}
+		out.HTTP = probeResultOrError("http", tgt.URL, res, err)
 	}
 
 	// Step 5: Optional L4 UDP game-gateway burst probe.
@@ -287,9 +279,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				ExpectPrefixHex: tgt.UDPExpectPrefixHex,
 			},
 		})
-		if err == nil && res != nil {
-			out.UDP = res
-		}
+		out.UDP = probeResultOrError("udp", tgt.Host, res, err)
 	}
 
 	// Step 6: Optional QUIC / HTTP3 probe.
@@ -309,9 +299,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				InsecureSkipVerify: tgt.InsecureSkipVerify,
 			},
 		})
-		if err == nil && res != nil {
-			out.QUIC = res
-		}
+		out.QUIC = probeResultOrError("quic", tgt.Host, res, err)
 	}
 
 	// Step 7: Optional Path MTU binary-search probe.
@@ -330,9 +318,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 				ExpectReply: tgt.PMTUExpectReply,
 			},
 		})
-		if err == nil && res != nil {
-			out.PMTU = res
-		}
+		out.PMTU = probeResultOrError("pmtu", tgt.Host, res, err)
 	}
 
 	// Step 8: Optional MTR hop-by-hop trace with GeoIP/ASN enrichment.
@@ -344,13 +330,30 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 			Timeout:   timeout,
 			ResolveIP: activeIP,
 		})
-		if err == nil && res != nil {
-			out.MTR = res
-		}
+		out.MTR = probeResultOrError("mtr", tgt.Host, res, err)
 	}
 
 	out.Verdicts, out.Healthy = Analyze(&out)
 	return out
+}
+
+// probeResultOrError ensures probe execution/input errors are never silently dropped as nil results.
+func probeResultOrError(proto, target string, res *model.ProbeResult, err error) *model.ProbeResult {
+	if err != nil {
+		safeTarget := target
+		if strings.Contains(safeTarget, "://") {
+			safeTarget = probe.SanitizeURL(safeTarget)
+		}
+		return &model.ProbeResult{
+			Protocol:     proto,
+			Target:       safeTarget,
+			Success:      false,
+			ErrorCode:    model.ErrInvalidInput,
+			ErrorMessage: probe.SanitizeTextURLs(err.Error()),
+			Timestamp:    time.Now().UTC(),
+		}
+	}
+	return res
 }
 
 func collectClientContext(profile *model.DiagProfile) model.ClientContext {
@@ -359,7 +362,7 @@ func collectClientContext(profile *model.DiagProfile) model.ClientContext {
 		Arch: runtime.GOARCH,
 	}
 	if profile != nil && profile.DNS != nil && profile.DNS.LocalResolver != "" {
-		ctx.LocalResolver = profile.DNS.LocalResolver
+		ctx.LocalResolver = probe.SanitizeURL(profile.DNS.LocalResolver)
 	} else {
 		ctx.LocalResolver = "system"
 	}
@@ -403,8 +406,9 @@ func computeOverallStatus(results []model.TargetDiagResult) string {
 	return "HEALTHY"
 }
 
+// generateReportID creates a collision-resistant report identifier with 128 bits of CSPRNG entropy.
 func generateReportID(ts time.Time) string {
-	buf := make([]byte, 2)
+	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	return fmt.Sprintf("VP-%s-%s", ts.UTC().Format("20060102"), strings.ToUpper(hex.EncodeToString(buf)))
 }
