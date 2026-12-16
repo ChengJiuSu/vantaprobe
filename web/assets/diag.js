@@ -264,7 +264,7 @@
     })));
   }
 
-  function renderModulesFromReport(report, echoData) {
+  function renderModulesFromReport(report, echoData, pingMode) {
     const c = report.client || {};
     const env = report.net_env || null;
     const results = report.results || [];
@@ -303,12 +303,13 @@
       const pd = pingRes.ping.ping;
       m4St = pingRes.ping.success ? 'OK' : 'FAIL';
       m4Det = `${pd.mode} | P50=${pd.p50_ms}ms P95=${pd.p95_ms}ms Loss=${pd.loss_percent}% Jitter=${pd.jitter_ms}ms`;
-    } else if (c.ws_rtt_p50_ms) {
+    } else if (c.ws_rtt_p50_ms != null) {
       m4St = (c.ws_loss_percent || 0) > 10 ? 'WARN' : 'OK';
-      m4Det = `WS P50=${c.ws_rtt_p50_ms}ms P95=${c.ws_rtt_p95_ms}ms Loss=${c.ws_loss_percent || 0}% Jitter=${c.ws_jitter_ms || 0}ms`;
+      const label = pingMode === 'http-ping' ? 'HTTP-Ping' : 'WS';
+      m4Det = `${label} P50=${c.ws_rtt_p50_ms}ms P95=${c.ws_rtt_p95_ms || 0}ms Loss=${c.ws_loss_percent || 0}% Jitter=${c.ws_jitter_ms || 0}ms`;
     } else {
       m4St = 'WARN';
-      m4Det = 'WebSocket ping unavailable';
+      m4Det = 'Ping burst unavailable';
     }
 
     // Module 5: TCP
@@ -615,6 +616,7 @@
         const loss = sent > 0 ? ((sent - rtts.length) / sent) * 100 : 0;
         resolve({
           ok: true,
+          mode: 'ws',
           minMS: round2(min),
           p50MS: round2(p50),
           p95MS: round2(p95),
@@ -652,6 +654,52 @@
       ws.onerror = () => done();
       ws.onclose = () => done();
     });
+  }
+
+  async function probeHTTPPingFallback(count = 8) {
+    const rtts = [];
+    for (let i = 0; i < count; i++) {
+      const t0 = performance.now();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      try {
+        const resp = await fetch(`/api/v1/probe/payload?bytes=0&_p=${Date.now()}_${i}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        if (resp.ok) {
+          rtts.push(Math.max(0, performance.now() - t0));
+        }
+      } catch (_) {
+        // Count as lost packet
+      } finally {
+        clearTimeout(timer);
+      }
+      if (i + 1 < count) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
+    if (rtts.length === 0) {
+      return { ok: false, mode: 'http-ping', lossPercent: 100 };
+    }
+    const sorted = [...rtts].sort((a, b) => a - b);
+    const min = sorted[0];
+    const p50 = sorted[Math.floor((sorted.length - 1) * 0.5)];
+    const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
+    let jitterSum = 0;
+    for (let i = 1; i < rtts.length; i++) jitterSum += Math.abs(rtts[i] - rtts[i - 1]);
+    const jitter = rtts.length > 1 ? jitterSum / (rtts.length - 1) : 0;
+    const loss = ((count - rtts.length) / count) * 100;
+    return {
+      ok: true,
+      mode: 'http-ping',
+      minMS: round2(min),
+      p50MS: round2(p50),
+      p95MS: round2(p95),
+      jitterMS: round2(jitter),
+      lossPercent: round2(loss),
+    };
   }
 
   function round2(n) {
@@ -966,10 +1014,14 @@
         : (diagConfig.dns_echo_domain ? 'No observation' : 'Not configured');
 
       setProgress(50, t('stepWS'));
-      const wsRes = await probeWSJitter(10);
+      let wsRes = await probeWSJitter(10);
+      if (!wsRes.ok) {
+        wsRes = await probeHTTPPingFallback(8);
+      }
+      const pingLabel = wsRes.mode === 'ws' ? 'WS' : 'HTTP-Ping';
       $('ctxWS').textContent = wsRes.ok
-        ? `P50 ${wsRes.p50MS}ms / Loss ${wsRes.lossPercent}% / Jitter ${wsRes.jitterMS}ms`
-        : 'WebSocket blocked / failed';
+        ? `${pingLabel} P50 ${wsRes.p50MS}ms / Loss ${wsRes.lossPercent}% / Jitter ${wsRes.jitterMS}ms`
+        : 'Ping burst failed (WS & HTTP blocked)';
 
       setProgress(65, t('stepHTTP'));
       const targets = Array.isArray(diagConfig.targets) ? diagConfig.targets : [];
@@ -1004,10 +1056,11 @@
       }
 
       const completedAt = new Date();
+      const pingHighLoss = !wsRes.ok || (wsRes.lossPercent || 0) > 10;
       const hasCrit = results.some((r) => !r.healthy);
-      const hasWarn = clientVerdicts.some((v) => v.severity === 'warning') || !wsRes.ok;
+      const hasWarn = clientVerdicts.some((v) => v.severity === 'warning') || pingHighLoss;
       const overallStatus = hasCrit ? 'CRITICAL' : (hasWarn ? 'DEGRADED' : 'HEALTHY');
-      const healthScore = Math.max(0, 100 - results.filter((r) => !r.healthy).length * 25 - clientVerdicts.length * 10 - (wsRes.ok ? 0 : 5));
+      const healthScore = Math.max(0, 100 - results.filter((r) => !r.healthy).length * 25 - clientVerdicts.length * 10 - (pingHighLoss ? 10 : 0));
 
       const report = {
         schema_version: 'v1',
@@ -1037,11 +1090,11 @@
           network_type: netType,
           user_agent: (navigator.userAgent || '').slice(0, 180),
           ticket_id: ticketId || undefined,
-          ws_rtt_min_ms: wsRes.minMS || undefined,
-          ws_rtt_p50_ms: wsRes.p50MS || undefined,
-          ws_rtt_p95_ms: wsRes.p95MS || undefined,
-          ws_jitter_ms: wsRes.jitterMS || undefined,
-          ws_loss_percent: wsRes.lossPercent || undefined,
+          ws_rtt_min_ms: wsRes.ok ? wsRes.minMS : undefined,
+          ws_rtt_p50_ms: wsRes.ok ? wsRes.p50MS : undefined,
+          ws_rtt_p95_ms: wsRes.ok ? wsRes.p95MS : undefined,
+          ws_jitter_ms: wsRes.ok ? wsRes.jitterMS : undefined,
+          ws_loss_percent: wsRes.ok ? wsRes.lossPercent : undefined,
         },
         client_verdicts: clientVerdicts.length ? clientVerdicts : undefined,
         results: results.map(({ _ui, ...clean }) => clean),
@@ -1051,7 +1104,7 @@
       $('downloadBtn').style.display = 'inline-block';
       $('copyJsonBtn').style.display = 'inline-block';
 
-      renderModulesFromReport(report, primaryEcho.data);
+      renderModulesFromReport(report, primaryEcho.data, wsRes.mode);
       renderVerdicts(clientVerdicts, results);
 
       setProgress(92, t('stepUpload'));

@@ -162,6 +162,13 @@ func (s *Server) handleProbeWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
+		s.logger.Warn("probe websocket accept failed",
+			"component", "user_diag",
+			"proto", r.Proto,
+			"upgrade", r.Header.Get("Upgrade"),
+			"connection", r.Header.Get("Connection"),
+			"err", err,
+		)
 		return
 	}
 	defer conn.CloseNow()
