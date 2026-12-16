@@ -103,10 +103,18 @@ flowchart LR
 git clone https://github.com/ChengJiuSu/vantaprobe.git
 cd vantaprobe
 make docker-up
-# 或：docker compose -f deployments/docker-compose.yml up --build
+
+# 国内网络环境（指定镜像源与 GOPROXY，使用 sudo docker-compose）：
+make docker-up \
+  DOCKER_COMPOSE="sudo docker-compose" \
+  GO_IMAGE=docker.m.daocloud.io/library/golang:1.26-alpine \
+  ALPINE_IMAGE=docker.m.daocloud.io/library/alpine:3.21 \
+  GOPROXY=https://goproxy.cn,direct
 ```
 
-浏览器打开 **http://127.0.0.1:8080**，在右上角 `Admin Token` 输入框填入 `dev-admin-token` 即可查看控制台。
+> 若本机不想使用 Docker，也可以在源码编译后执行 `make dev-cluster` 一键启动本地 Server + RU/SEA/EU 三地模拟 Agent（默认 `Admin Token` 为 `dev-admin`）。
+
+浏览器打开 **http://127.0.0.1:8080**，在右上角 `Admin Token` 输入框填入 `dev-admin-token`（`make dev-cluster` 为 `dev-admin`）即可查看控制台。
 
 ### 方式二：源码编译单二进制（纯 Go，无需 CGO 或 Node.js）
 
