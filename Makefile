@@ -11,8 +11,11 @@ SERVER_URL   ?= http://127.0.0.1:8080
 AGENT_TOKEN  ?= dev-agent
 ADMIN_TOKEN  ?= dev-admin
 AGENT_ID     ?= pop-ru-mow-1
-AGENT_TAGS   ?= region=RU,country=RU,asn=12389,isp=Rostelecom
+AGENT_TAGS     ?= region=RU,country=RU,asn=12389,isp=Rostelecom
 DOCKER_COMPOSE ?= docker compose
+GO_IMAGE       ?= golang:1.26-alpine
+ALPINE_IMAGE   ?= alpine:3.21
+GOPROXY        ?= https://proxy.golang.org,direct
 
 .DEFAULT_GOAL := help
 
@@ -87,8 +90,13 @@ dev-cluster: build ## Run Server + 3 regional PoP Agents (RU/SEA/EU) locally wit
 		echo "Cluster ready! Open $(SERVER_URL) (Admin Token: $(ADMIN_TOKEN)). Press Ctrl+C to stop."; \
 		wait'
 
-docker-up: ## Launch Server + 3 Regional PoP Agents via Docker Compose (single shared build)
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml up --build
+docker-up: ## Build image once and launch Server + 3 Regional PoP Agents via Docker Compose
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml build \
+		--build-arg GO_IMAGE=$(GO_IMAGE) \
+		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
+		--build-arg GOPROXY=$(GOPROXY) \
+		vantaprobe-server
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml up
 
 docker-down: ## Stop and remove Docker Compose stack
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml down

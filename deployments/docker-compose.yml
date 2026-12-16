@@ -22,6 +22,7 @@ services:
 
   agent-ru-mow:
     image: vantaprobe:local
+    pull_policy: never
     depends_on:
       - vantaprobe-server
     command:
@@ -33,6 +34,7 @@ services:
 
   agent-sea-sg:
     image: vantaprobe:local
+    pull_policy: never
     depends_on:
       - vantaprobe-server
     command:
@@ -44,6 +46,7 @@ services:
 
   agent-eu-fra:
     image: vantaprobe:local
+    pull_policy: never
     depends_on:
       - vantaprobe-server
     command:
