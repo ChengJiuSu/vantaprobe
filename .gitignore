@@ -12,8 +12,8 @@ Thumbs.db
 # Go build & test artifacts
 /bin/
 /dist/
-vantaprobe
-vantaprobe.exe
+/vantaprobe
+/vantaprobe.exe
 *.exe
 *.exe~
 *.dll

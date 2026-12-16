@@ -1,0 +1,26 @@
+schema_version: v1
+name: game-login-global
+description: Standard global game login, auth API, and patch CDN diagnostic profile (replace hosts with your game endpoints)
+region: GLOBAL
+timeout: 5s
+
+dns:
+  # Compare system/ISP resolver against DoH to detect DNS poisoning or hijack.
+  control_doh_url: https://cloudflare-dns.com/dns-query
+
+targets:
+  - name: login-gateway
+    host: login.example.com
+    port: 443
+    url: https://login.example.com/health
+    control_sni: example.com
+    check_dual_stack: true
+    tags: [login, critical]
+
+  - name: patch-cdn
+    host: patch.example.com
+    port: 443
+    url: https://patch.example.com/manifest.json
+    control_sni: example.com
+    check_16kb_stall: true
+    tags: [cdn, download]

@@ -1,0 +1,25 @@
+schema_version: v1
+name: ru-dpi-check
+description: Russia ISP/TSPU DPI diagnostic profile (SNI RST differential + 16KB throttle + DoH DNS comparison)
+region: RU
+timeout: 6s
+
+dns:
+  control_doh_url: https://dns.quad9.net/dns-query
+
+targets:
+  - name: ru-login-api
+    host: ru-login.example.com
+    port: 443
+    url: https://ru-login.example.com/v1/status
+    control_sni: example.com
+    check_16kb_stall: true
+    tags: [ru, login, dpi]
+
+  - name: ru-cdn-patch
+    host: ru-cdn.example.com
+    port: 443
+    url: https://ru-cdn.example.com/patch/chunk.bin
+    control_sni: example.com
+    check_16kb_stall: true
+    tags: [ru, cdn, throttle]
