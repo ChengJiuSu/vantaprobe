@@ -16,11 +16,25 @@ geoip_city_path: ""
 # Privacy by default: masks player IPv4 to /24 and IPv6 to /48 before storing.
 anonymize_client_ip: true
 baseline_window: "30m"
+# Automatic data lifecycle cleanup (days to retain probe_runs and diag_reports).
+retention_days: 30
+# Optional directory of YAML/JSON profiles served at GET /api/v1/profiles/{name}.
+profiles_dir: "configs/profiles"
+# Reverse-proxy CIDRs allowed to supply X-Forwarded-For / X-Real-IP (use ["none"] to disable).
+trusted_proxies:
+  - "127.0.0.1/8"
+  - "::1/128"
+# Cap distinct ASN label values in Prometheus /metrics to prevent cardinality explosion.
+metrics_max_asn_labels: 200
 
 alert:
   enabled: false
   window: "10m"
   threshold: 3
+  # Consecutive PoP probe failures before firing a proactive synthetic alert.
+  probe_failure_threshold: 3
+  # Send [VantaProbe Resolved] webhook notification when a failing PoP probe recovers.
+  notify_recovery: true
   cooldown: "15m"
   webhooks:
     - name: "ops-lark"

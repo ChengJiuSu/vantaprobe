@@ -72,6 +72,7 @@ type DiagReportRecord struct {
 	OverallStatus string    `json:"overall_status"`
 	Scope         string    `json:"scope,omitempty"`
 	VerdictCodes  []string  `json:"verdict_codes,omitempty"`
+	ShareToken    string    `json:"share_token,omitempty"`
 	ReportJSON    string    `json:"report_json"`
 	DiffJSON      string    `json:"diff_json,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -88,6 +89,7 @@ type Store interface {
 
 	SaveDiagReport(ctx context.Context, rec DiagReportRecord) error
 	GetDiagReport(ctx context.Context, reportID string) (*DiagReportRecord, error)
+	GetDiagReportByShareToken(ctx context.Context, shareToken string) (*DiagReportRecord, error)
 	ListDiagReports(ctx context.Context, limit int) ([]DiagReportRecord, error)
 	CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error)
 

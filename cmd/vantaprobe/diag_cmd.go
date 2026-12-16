@@ -24,7 +24,9 @@ import (
 func newDiagCmd() *cobra.Command {
 	var (
 		profilePath string
+		serverURL   string
 		outPath     string
+		htmlOutPath string
 		uploadURL   string
 		lang        string
 		jsonOutput  bool
@@ -34,16 +36,17 @@ func newDiagCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "diag --profile <profile.yaml>",
+		Use:   "diag --profile <profile.yaml|remote-name>",
 		Short: "Run a multi-layer diagnostic suite and classify root causes",
 		Example: `  vantaprobe diag --profile configs/profiles/game-login-global.yaml
-  vantaprobe diag -p configs/profiles/ru-dpi-check.yaml -o report.json`,
+  vantaprobe diag -p configs/profiles/ru-dpi-check.yaml -o report.json --html report.html
+  vantaprobe diag --server http://vp-server:8080 --profile ru-dpi-check --upload http://vp-server:8080`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if profilePath == "" {
 				return fmt.Errorf("--profile is required")
 			}
 
-			profile, err := diagnose.LoadProfile(profilePath)
+			profile, err := loadLocalOrRemoteProfile(context.Background(), profilePath, serverURL, uploadURL)
 			if err != nil {
 				return err
 			}
@@ -87,13 +90,34 @@ func newDiagCmd() *cobra.Command {
 				}
 			}
 
+			if htmlOutPath != "" {
+				opts := diagnose.HTMLReportOptions{}
+				if uploadResp != nil {
+					opts.Country = uploadResp.Country
+					opts.ASN = uploadResp.ASN
+					opts.ISP = uploadResp.ISP
+					opts.ClientIPAnon = uploadResp.ClientIPAnon
+					opts.BaselineScope = string(uploadResp.Scope)
+					if uploadResp.Diff != nil {
+						opts.BaselineSummary = uploadResp.Diff.Summary
+					}
+				}
+				htmlStr, hErr := diagnose.RenderHTMLReport(report, opts)
+				if hErr != nil {
+					return fmt.Errorf("render html report: %w", hErr)
+				}
+				if wErr := os.WriteFile(htmlOutPath, []byte(htmlStr), 0o600); wErr != nil {
+					return fmt.Errorf("write html report %q: %w", htmlOutPath, wErr)
+				}
+			}
+
 			if jsonOutput {
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
 				return enc.Encode(report)
 			}
 
-			printDiagReport(report, outPath, uploadResp)
+			printDiagReport(report, outPath, htmlOutPath, uploadURL, uploadResp)
 			if report.OverallStatus == "CRITICAL" {
 				os.Exit(2)
 			}
@@ -102,8 +126,10 @@ func newDiagCmd() *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVarP(&profilePath, "profile", "p", "", "Path to diagnostic profile YAML/JSON file")
+	f.StringVarP(&profilePath, "profile", "p", "", "Path to local diagnostic profile YAML/JSON file, or remote profile name when --server is set")
+	f.StringVar(&serverURL, "server", "", "VantaProbe server base URL to fetch remote diagnostic profiles (e.g. http://server:8080)")
 	f.StringVarP(&outPath, "out", "o", "", "Write full structured JSON diagnostic bundle to file")
+	f.StringVar(&htmlOutPath, "html", "", "Write standalone offline HTML diagnostic report to file")
 	f.StringVar(&uploadURL, "upload", "", "Upload report to a VantaProbe server (e.g. http://server:8080) for baseline diff")
 	f.StringVar(&lang, "lang", "en", "Diagnostic output language: en, zh, ru")
 	f.BoolVar(&jsonOutput, "json", false, "Print full JSON diagnostic report to stdout")
@@ -114,7 +140,45 @@ func newDiagCmd() *cobra.Command {
 	return cmd
 }
 
-func printDiagReport(r *model.DiagReport, outPath string, uploadResp *server.UploadReportResponse) {
+func loadLocalOrRemoteProfile(ctx context.Context, profileArg, serverURL, uploadURL string) (*model.DiagProfile, error) {
+	if _, err := os.Stat(profileArg); err == nil {
+		return diagnose.LoadProfile(profileArg)
+	}
+	base := strings.TrimSpace(serverURL)
+	if base == "" {
+		base = strings.TrimSpace(uploadURL)
+	}
+	if base == "" {
+		return diagnose.LoadProfile(profileArg)
+	}
+	endpoint := strings.TrimRight(base, "/")
+	endpoint = strings.TrimSuffix(endpoint, "/api/v1/reports")
+	endpoint += "/api/v1/profiles/" + strings.TrimLeft(profileArg, "/")
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "VantaProbe-CLI/"+appVersion)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch remote profile %q from %s: %w", profileArg, endpoint, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch remote profile %q returned HTTP %d: %s", profileArg, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var prof model.DiagProfile
+	if err := json.Unmarshal(body, &prof); err != nil {
+		return nil, fmt.Errorf("parse remote profile %q: %w", profileArg, err)
+	}
+	return &prof, nil
+}
+
+func printDiagReport(r *model.DiagReport, outPath, htmlOutPath, uploadURL string, uploadResp *server.UploadReportResponse) {
 	fmt.Printf("=================================================================\n")
 	fmt.Printf("VantaProbe Diagnostic Report  |  ID: %s\n", r.ReportID)
 	fmt.Printf("Profile: %s  |  Region: %s  |  Status: %s  |  Duration: %.1fms\n",
@@ -167,8 +231,15 @@ func printDiagReport(r *model.DiagReport, outPath string, uploadResp *server.Upl
 	if outPath != "" {
 		fmt.Printf("Full JSON diagnostic bundle saved to: %s\n", outPath)
 	}
+	if htmlOutPath != "" {
+		fmt.Printf("Offline HTML diagnostic report saved to: %s\n", htmlOutPath)
+	}
 	if uploadResp != nil {
 		fmt.Printf("Uploaded to VantaProbe Server | Report ID: %s | Scope: %s\n", uploadResp.ReportID, uploadResp.Scope)
+		if uploadResp.SharePath != "" {
+			base := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(uploadURL, "/"), "/api/v1/reports"), "/")
+			fmt.Printf("  Read-Only Share Link: %s%s\n", base, uploadResp.SharePath)
+		}
 		if uploadResp.Diff != nil && uploadResp.Diff.Summary != "" {
 			fmt.Printf("  Baseline Diff: %s\n", uploadResp.Diff.Summary)
 		}

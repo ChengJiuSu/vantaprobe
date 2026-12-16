@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/ChengJiuSu/vantaprobe/internal/alert"
 	"github.com/ChengJiuSu/vantaprobe/internal/config"
 	"github.com/ChengJiuSu/vantaprobe/internal/storage"
+	"github.com/ChengJiuSu/vantaprobe/pkg/diagnose"
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe"
 	"github.com/ChengJiuSu/vantaprobe/web"
@@ -31,17 +33,19 @@ import (
 // Server is the VantaProbe control plane exposing REST APIs, Agent WebSocket Hub,
 // baseline diff ingestion, ASN alerting, and Prometheus /metrics.
 type Server struct {
-	cfg       *config.ServerConfig
-	store     storage.Store
-	geo       probe.GeoLookup
-	hub       *AgentHub
-	scheduler *Scheduler
-	alerter   *alert.Dispatcher
-	metrics   *Metrics
-	hmCache   *heatmapCache
-	bgWG      sync.WaitGroup
-	logger    *slog.Logger
-	mux       *http.ServeMux
+	cfg            *config.ServerConfig
+	store          storage.Store
+	geo            probe.GeoLookup
+	hub            *AgentHub
+	scheduler      *Scheduler
+	alerter        *alert.Dispatcher
+	probeMonitor   *probeAlertMonitor
+	metrics        *Metrics
+	hmCache        *heatmapCache
+	trustedProxies []netip.Prefix
+	bgWG           sync.WaitGroup
+	logger         *slog.Logger
+	mux            *http.ServeMux
 }
 
 // New constructs a Server wired with store, optional offline GeoLookup, alert dispatcher, and scheduler.
@@ -56,22 +60,26 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 		logger = slog.Default()
 	}
 
-	metrics := NewMetrics()
+	metrics := NewMetricsWithLimits(cfg.MetricsMaxASNLabels)
 	hub := NewAgentHub(store, metrics, cfg.AgentToken, logger)
 	alerter := alert.NewDispatcher(cfg.Alert)
+	probeMonitor := newProbeAlertMonitor(alerter, metrics, logger)
+	hub.SetProbeObserver(probeMonitor.Observe)
 	sched := NewScheduler(hub, cfg.ScheduledTasks, logger)
 
 	s := &Server{
-		cfg:       cfg,
-		store:     store,
-		geo:       geo,
-		hub:       hub,
-		scheduler: sched,
-		alerter:   alerter,
-		metrics:   metrics,
-		hmCache:   newHeatmapCache(5 * time.Second),
-		logger:    logger,
-		mux:       http.NewServeMux(),
+		cfg:            cfg,
+		store:          store,
+		geo:            geo,
+		hub:            hub,
+		scheduler:      sched,
+		alerter:        alerter,
+		probeMonitor:   probeMonitor,
+		metrics:        metrics,
+		hmCache:        newHeatmapCache(5 * time.Second),
+		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
+		logger:         logger,
+		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -126,10 +134,13 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", web.IndexHandler())
 	s.mux.HandleFunc("GET /assets/", web.AssetsHandler())
+	s.mux.HandleFunc("GET /s/{token}", s.handleSharedReport)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
 	s.mux.HandleFunc("GET /api/v1/summary", s.handleSummary)
 	s.mux.HandleFunc("GET /api/v1/analytics/heatmap", s.handleAnalyticsHeatmap)
+	s.mux.HandleFunc("GET /api/v1/profiles", s.handleListProfiles)
+	s.mux.HandleFunc("GET /api/v1/profiles/{name}", s.handleGetProfile)
 	s.mux.HandleFunc("GET /api/v1/agent/ws", s.hub.HandleAgentWS)
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/tasks/dispatch", s.handleDispatchTask)
@@ -137,6 +148,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/reports", s.handleUploadReport)
 	s.mux.HandleFunc("GET /api/v1/reports", s.handleListReports)
 	s.mux.HandleFunc("GET /api/v1/reports/{id}", s.handleGetReport)
+	s.mux.HandleFunc("GET /api/v1/reports/{id}/mtr-diff", s.handleGetReportMTRDiff)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -338,6 +350,8 @@ func (s *Server) handleListProbes(w http.ResponseWriter, r *http.Request) {
 // UploadReportResponse is returned by POST /api/v1/reports.
 type UploadReportResponse struct {
 	ReportID     string        `json:"report_id"`
+	ShareToken   string        `json:"share_token,omitempty"`
+	SharePath    string        `json:"share_path,omitempty"`
 	Country      string        `json:"country,omitempty"`
 	ASN          uint          `json:"asn,omitempty"`
 	ISP          string        `json:"isp,omitempty"`
@@ -371,7 +385,7 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 	sanitizeDiagReport(&report)
 
 	// Resolve client network context (GeoIP + privacy anonymization).
-	clientIP := extractClientIP(r)
+	clientIP := s.extractClientIP(r)
 	var (
 		country = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-VantaProbe-Country")))
 		isp     = strings.TrimSpace(r.Header.Get("X-VantaProbe-ISP"))
@@ -416,6 +430,7 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 
 	verdictCodes := collectUniqueNonHealthyVerdicts(&report)
 	criticalAlertCodes := collectUniqueCriticalVerdicts(&report)
+	shareToken := generateShareToken()
 	reportJSON, _ := json.Marshal(&report)
 	diffJSON, _ := json.Marshal(diff)
 
@@ -430,6 +445,7 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		OverallStatus: report.OverallStatus,
 		Scope:         string(diff.Scope),
 		VerdictCodes:  verdictCodes,
+		ShareToken:    shareToken,
 		ReportJSON:    string(reportJSON),
 		DiffJSON:      string(diffJSON),
 		CreatedAt:     time.Now().UTC(),
@@ -443,11 +459,11 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update Prometheus metrics.
+	// Update Prometheus metrics (with bounded ASN label cardinality).
 	s.metrics.DiagReports.WithLabelValues(regionLabel(report.Region), report.OverallStatus, string(diff.Scope)).Inc()
 	asnStr := strconv.FormatUint(uint64(asn), 10)
 	for _, vc := range verdictCodes {
-		s.metrics.DiagVerdicts.WithLabelValues(regionLabel(country), asnStr, vc).Inc()
+		s.metrics.IncDiagVerdict(regionLabel(country), asnStr, vc)
 	}
 
 	// Evaluate ASN aggregation alerting strictly on critical verdicts (never fire critical outage alerts on warning-only reports).
@@ -460,6 +476,8 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			fired, aErr := s.alerter.MaybeFire(r.Context(), alert.Event{
+				State:          "FIRING",
+				Source:         "player_reports",
 				Country:        country,
 				ASN:            asn,
 				ISP:            isp,
@@ -475,13 +493,15 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 			}
 			if fired {
 				alertFired = true
-				s.metrics.AlertsFired.WithLabelValues(regionLabel(country), asnStr, vc).Inc()
+				s.metrics.IncAlertFired(regionLabel(country), asnStr, vc)
 			}
 		}
 	}
 
 	writeJSON(w, http.StatusCreated, UploadReportResponse{
 		ReportID:     report.ReportID,
+		ShareToken:   shareToken,
+		SharePath:    "/s/" + shareToken,
 		Country:      country,
 		ASN:          asn,
 		ISP:          isp,
@@ -530,6 +550,57 @@ func (s *Server) handleGetReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rec)
 }
 
+var safeShareTokenPattern = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
+
+// handleSharedReport serves a privacy-safe, read-only HTML diagnostic report via its unguessable share token
+// so customer support and players can view results without requiring an admin token.
+func (s *Server) handleSharedReport(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.PathValue("token"))
+	if !safeShareTokenPattern.MatchString(tok) {
+		http.NotFound(w, r)
+		return
+	}
+	rec, err := s.store.GetDiagReportByShareToken(r.Context(), tok)
+	if err != nil {
+		http.Error(w, "lookup shared report failed", http.StatusInternalServerError)
+		return
+	}
+	if rec == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var report model.DiagReport
+	if err := json.Unmarshal([]byte(rec.ReportJSON), &report); err != nil {
+		http.Error(w, "corrupt report payload", http.StatusInternalServerError)
+		return
+	}
+	var diffSummary string
+	if rec.DiffJSON != "" {
+		var diff BaselineDiff
+		if err := json.Unmarshal([]byte(rec.DiffJSON), &diff); err == nil {
+			diffSummary = diff.Summary
+		}
+	}
+	htmlStr, err := diagnose.RenderHTMLReport(&report, diagnose.HTMLReportOptions{
+		Country:         rec.Country,
+		ASN:             rec.ASN,
+		ISP:             rec.ISP,
+		ClientIPAnon:    rec.ClientIPAnon,
+		BaselineScope:   rec.Scope,
+		BaselineSummary: diffSummary,
+		ShareNote:       "Read-only customer support snapshot (sensitive headers & client IP anonymized).",
+	})
+	if err != nil {
+		http.Error(w, "render report failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(htmlStr))
+}
+
 func collectUniqueNonHealthyVerdicts(r *model.DiagReport) []string {
 	var codes []string
 	for _, res := range r.Results {
@@ -565,21 +636,72 @@ func collectUniqueCriticalVerdicts(r *model.DiagReport) []string {
 	return codes
 }
 
-func extractClientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		if first := strings.TrimSpace(parts[0]); first != "" {
-			return first
+func parseTrustedProxies(cidrs []string) []netip.Prefix {
+	if len(cidrs) == 0 {
+		// Default: trust only loopback reverse proxies (Nginx/Caddy/Envoy on same host).
+		cidrs = []string{"127.0.0.1/8", "::1/128"}
+	}
+	var out []netip.Prefix
+	for _, raw := range cidrs {
+		s := strings.TrimSpace(raw)
+		if s == "" || strings.EqualFold(s, "none") {
+			continue
+		}
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(s); err == nil {
+			bits := 32
+			if addr.Is6() {
+				bits = 128
+			}
+			out = append(out, netip.PrefixFrom(addr, bits))
 		}
 	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
+	return out
+}
+
+func (s *Server) isTrustedProxy(remoteIP string) bool {
+	if len(s.trustedProxies) == 0 {
+		return false
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
+	addr, err := netip.ParseAddr(strings.TrimSpace(remoteIP))
+	if err != nil {
+		return false
 	}
-	return r.RemoteAddr
+	addr = addr.Unmap()
+	for _, p := range s.trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) extractClientIP(r *http.Request) string {
+	remoteIP := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		remoteIP = host
+	}
+	if s.isTrustedProxy(remoteIP) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			if first := strings.TrimSpace(parts[0]); first != "" {
+				return first
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			return xri
+		}
+	}
+	return remoteIP
+}
+
+func generateShareToken() string {
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

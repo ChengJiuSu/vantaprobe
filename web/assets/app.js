@@ -348,12 +348,21 @@
       var diff = rec.diff_json ? JSON.parse(rec.diff_json) : null;
 
       var html = '<div class="detail-box">';
-      html += "<h3>Report " + esc(rec.report_id) + " " + statusBadge(rec.overall_status) + " " + statusBadge(rec.scope) + "</h3>";
+      html += "<h3>Report " + esc(rec.report_id) + " " + statusBadge(rec.overall_status) + " " + statusBadge(rec.scope);
+      if (rec.share_token) {
+        var shareHref = "/s/" + encodeURIComponent(rec.share_token);
+        html += ' <a href="' + shareHref + '" target="_blank" rel="noopener" class="badge b-info" style="text-decoration:none;">Open Read-Only Share Link ↗</a>';
+      }
+      html += "</h3>";
       if (diff) {
         html += "<p><strong>Baseline Diff:</strong> " + esc(diff.summary) + "</p>";
       }
+      var hasMTR = false;
 
       (report.results || []).forEach(function (tr) {
+        if (tr.mtr && tr.mtr.mtr && tr.mtr.mtr.hops && tr.mtr.mtr.hops.length > 0) {
+          hasMTR = true;
+        }
         html += '<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);">';
         html += "<strong>" + esc(tr.target.name) + '</strong> (<span class="mono">' + esc(tr.target.host) + ":" + esc(tr.target.port) + "</span>) ";
         (tr.verdicts || []).forEach(function (v) {
@@ -399,10 +408,51 @@
         html += "</div>";
       });
 
+      if (hasMTR) {
+        html += '<div id="mtrDiffSlot" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);"><span class="mono" style="color:var(--muted);">Loading MTR Path Diff vs Healthy PoP...</span></div>';
+      }
       html += "</div>";
       box.innerHTML = html;
+
+      if (hasMTR) {
+        loadMTRDiff(id);
+      }
     } catch (err) {
       box.innerHTML = '<div class="detail-box">Error: ' + esc(err.message) + "</div>";
+    }
+  }
+
+  async function loadMTRDiff(reportId) {
+    var slot = document.getElementById("mtrDiffSlot");
+    if (!slot) return;
+    try {
+      var diffResp = await fetchJSON("/api/v1/reports/" + encodeURIComponent(reportId) + "/mtr-diff");
+      var targets = diffResp.targets || [];
+      if (targets.length === 0) {
+        slot.textContent = "";
+        return;
+      }
+      var html = "<strong>MTR Path Side-by-Side Diff (Player vs Healthy PoP)</strong>";
+      targets.forEach(function (t) {
+        html += '<div style="margin-top:8px;">';
+        html += '<div class="mono" style="margin-bottom:6px;color:#93c5fd;">' + esc(t.target_name) + " (" + esc(t.host) + "): " + esc(t.summary) + "</div>";
+        html += '<table class="std"><thead><tr><th>TTL</th><th>Player Hop (IP / ASN / Country)</th><th>Player Loss/RTT</th><th>Healthy PoP Hop</th><th>PoP Loss/RTT</th><th>Delta</th></tr></thead><tbody>';
+        (t.hops || []).forEach(function (h) {
+          var pStr = h.player ? ((h.player.ip || "*") + (h.player.asn ? " AS" + h.player.asn : "") + (h.player.country ? " [" + h.player.country + "]" : "")) : "-";
+          var pMet = h.player ? ((h.player.loss_percent || 0).toFixed(1) + "% / " + (h.player.avg_ms || 0).toFixed(1) + "ms") : "-";
+          var bStr = h.baseline ? ((h.baseline.ip || "*") + (h.baseline.asn ? " AS" + h.baseline.asn : "") + (h.baseline.country ? " [" + h.baseline.country + "]" : "")) : "-";
+          var bMet = h.baseline ? ((h.baseline.loss_percent || 0).toFixed(1) + "% / " + (h.baseline.avg_ms || 0).toFixed(1) + "ms") : "-";
+          var flags = [];
+          if (h.asn_diverged) flags.push('<span class="badge b-warn">ASN Diverged</span>');
+          if (h.loss_delta >= 5) flags.push('<span class="badge b-crit">+' + esc(h.loss_delta.toFixed(1)) + "% loss</span>");
+          if (h.rtt_delta_ms >= 50) flags.push('<span class="badge b-warn">+' + esc(h.rtt_delta_ms.toFixed(0)) + "ms</span>");
+          html += '<tr><td class="mono">' + h.ttl + '</td><td class="mono">' + esc(pStr) + '</td><td class="mono">' + esc(pMet) + '</td><td class="mono">' + esc(bStr) + '</td><td class="mono">' + esc(bMet) + "</td><td>" + (flags.join(" ") || '<span class="mono" style="color:var(--muted);">-</span>') + "</td></tr>";
+        });
+        html += "</tbody></table></div>";
+      });
+      slot.innerHTML = html;
+    } catch (err) {
+      slot.innerHTML = '<span class="mono" style="color:var(--muted);">MTR Diff unavailable: ' + esc(err.message) + "</span>";
     }
   }
 

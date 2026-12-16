@@ -20,20 +20,25 @@ type ServerConfig struct {
 	AdminToken        string          `yaml:"admin_token" json:"admin_token"`
 	GeoIPASNPath      string          `yaml:"geoip_asn_path" json:"geoip_asn_path"`
 	GeoIPCityPath     string          `yaml:"geoip_city_path" json:"geoip_city_path"`
-	AnonymizeClientIP *bool           `yaml:"anonymize_client_ip" json:"anonymize_client_ip"`
-	BaselineWindow    string          `yaml:"baseline_window" json:"baseline_window"`
-	RetentionDays     int             `yaml:"retention_days" json:"retention_days"`
-	Alert             AlertConfig     `yaml:"alert" json:"alert"`
-	ScheduledTasks    []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
+	AnonymizeClientIP   *bool           `yaml:"anonymize_client_ip" json:"anonymize_client_ip"`
+	BaselineWindow      string          `yaml:"baseline_window" json:"baseline_window"`
+	RetentionDays       int             `yaml:"retention_days" json:"retention_days"`
+	ProfilesDir         string          `yaml:"profiles_dir" json:"profiles_dir"`
+	TrustedProxies      []string        `yaml:"trusted_proxies" json:"trusted_proxies"`
+	MetricsMaxASNLabels int             `yaml:"metrics_max_asn_labels" json:"metrics_max_asn_labels"`
+	Alert               AlertConfig     `yaml:"alert" json:"alert"`
+	ScheduledTasks      []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
 }
 
-// AlertConfig configures ASN-level critical report aggregation and webhook delivery.
+// AlertConfig configures ASN-level critical report and PoP probe alerting with webhook delivery.
 type AlertConfig struct {
-	Enabled        bool            `yaml:"enabled" json:"enabled"`
-	Window         string          `yaml:"window" json:"window"`
-	Threshold      int             `yaml:"threshold" json:"threshold"`
-	Cooldown       string          `yaml:"cooldown" json:"cooldown"`
-	WebhookTargets []WebhookTarget `yaml:"webhooks" json:"webhooks"`
+	Enabled               bool            `yaml:"enabled" json:"enabled"`
+	Window                string          `yaml:"window" json:"window"`
+	Threshold             int             `yaml:"threshold" json:"threshold"`
+	ProbeFailureThreshold int             `yaml:"probe_failure_threshold" json:"probe_failure_threshold"`
+	NotifyRecovery        *bool           `yaml:"notify_recovery" json:"notify_recovery"`
+	Cooldown              string          `yaml:"cooldown" json:"cooldown"`
+	WebhookTargets        []WebhookTarget `yaml:"webhooks" json:"webhooks"`
 }
 
 // WebhookTarget configures an outbound alert webhook (generic JSON, Lark/Feishu, or Slack).
@@ -54,18 +59,23 @@ type ScheduledTask struct {
 // DefaultServerConfig returns sensible single-binary defaults (SQLite + IP anonymization on).
 func DefaultServerConfig() *ServerConfig {
 	anon := true
+	notifyRec := true
 	return &ServerConfig{
-		ListenAddr:        ":8080",
-		StorageDriver:     "sqlite",
-		StorageDSN:        "vantaprobe.db",
-		AnonymizeClientIP: &anon,
-		BaselineWindow:    "30m",
-		RetentionDays:     30,
+		ListenAddr:          ":8080",
+		StorageDriver:       "sqlite",
+		StorageDSN:          "vantaprobe.db",
+		AnonymizeClientIP:   &anon,
+		BaselineWindow:      "30m",
+		RetentionDays:       30,
+		TrustedProxies:      []string{"127.0.0.1/8", "::1/128"},
+		MetricsMaxASNLabels: 200,
 		Alert: AlertConfig{
-			Enabled:   false,
-			Window:    "10m",
-			Threshold: 3,
-			Cooldown:  "15m",
+			Enabled:               false,
+			Window:                "10m",
+			Threshold:             3,
+			ProbeFailureThreshold: 3,
+			NotifyRecovery:        &notifyRec,
+			Cooldown:              "15m",
 		},
 	}
 }
@@ -107,6 +117,16 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	}
 	if cfg.Alert.Threshold <= 0 {
 		cfg.Alert.Threshold = 3
+	}
+	if cfg.Alert.ProbeFailureThreshold <= 0 {
+		cfg.Alert.ProbeFailureThreshold = 3
+	}
+	if cfg.Alert.NotifyRecovery == nil {
+		nr := true
+		cfg.Alert.NotifyRecovery = &nr
+	}
+	if cfg.MetricsMaxASNLabels <= 0 {
+		cfg.MetricsMaxASNLabels = 200
 	}
 	if cfg.Alert.Cooldown == "" {
 		cfg.Alert.Cooldown = "15m"

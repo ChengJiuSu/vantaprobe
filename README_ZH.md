@@ -55,11 +55,11 @@ flowchart LR
   - `PEERING_CONGESTION_OR_DETOUR`（严格遵守 MTR 黄金规则，自动免疫中间跳 ICMP CoPP 限速误报）
   - `L7_WAF_OR_GEO_BLOCK`、`L7_ORIGIN_ERROR`
 
-### 3. 分布式控制面、内置 Web 控制台与基线 Diff（`internal/server` / `internal/agent` / `web`）
-- **内置 `go:embed` Web 控制台（`GET /`）**：零外部前端依赖，提供 ASN 故障聚合看板、在线 PoP 列表、按区域定向下发实时探测、诊断报告阶段瀑布图/MTR 路径检视及中/英/俄界面切换。
-- **自动基线 Diff 与隐私保护**：上传玩家诊断包后默认匿名化客户端 IP（IPv4 `/24`、IPv6 `/48`），自动与近期同 ASN / 同区域 PoP 拨测结果对比，输出故障定界（`SINGLE_USER_LOCAL` / `ISP_REGIONAL_OUTAGE` / `ORIGIN_OR_CDN_OUTAGE`）。
-- **同 ASN 聚合告警与可观测性**：同 `(Country, ASN, VerdictCode)` 滑动窗口达阈值自动触发 **飞书 / Lark、Slack 或通用 JSON Webhook**（内置冷却去重），并暴露标准 Prometheus `/metrics`。
-- **可插拔存储层**：单机零运维默认 **SQLite**（纯 Go），生产环境支持 **PostgreSQL**（`pgx/v5`）以及 **PostgreSQL/SQLite + ClickHouse** 混合时序存储。
+### 3. 分布式控制面、三维联动热力图控制台与运维闭环（`internal/server` / `internal/agent` / `web`）
+- **内置 `go:embed` 零外链 Web 控制台（`GET /`）**：提供 **三维联动热力图**（离线世界地理热力图支持 Global/RU/SEA/EU 聚焦 + `区域/ASN × 目标/协议` 空间归因矩阵 + 时序热力图，严格隔离 PoP 拨测健康与玩家异常热度双图层）、**MTR 路径并排对比（Player vs 健康 PoP）**、在线 PoP 列表、定向下发实时探测与中/英/俄切换。
+- **自动基线 Diff、远程 Profile 与客服分享闭环**：上传诊断包默认匿名化 IP（IPv4 `/24`、IPv6 `/48`）并生成免鉴权只读分享短链 `GET /s/{token}`；支持 `vantaprobe diag --html report.html` 导出单文件离线可视化报告，以及 `GET /api/v1/profiles/{name}` 服务端远程下发诊断配置。
+- **PoP 主动预警 + 恢复通知与安全加固**：支持定时 PoP 拨测连续失败主动触发 `[FIRING]` 与恢复 `[RESOLVED]` Webhook 通知（飞书/Slack/通用 JSON）、`trusted_proxies` 反向代理白名单防 XFF 伪造，以及 Prometheus `/metrics` ASN 标签基数上限保护。
+- **可插拔存储层与自动 TTL 清理**：SQL 下推聚合 + 覆盖索引 + `retention_days` 自动过期清理；单机默认 **SQLite**（WAL 读写连接池分离），生产支持 **PostgreSQL** 与 **PostgreSQL/SQLite + ClickHouse** 混合时序存储。
 
 ---
 

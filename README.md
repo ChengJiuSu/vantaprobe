@@ -34,11 +34,11 @@ flowchart LR
   - `pmtu`: Binary-search Path MTU discovery (1280..1500B) with cross-platform DF socket controls to catch EU DS-Lite / PPPoE MTU blackholes.
 - **Automated Root-Cause Classification (`pkg/diagnose`) + EN / 中文 / Русский Localization**:
   - Multi-signal bottom-up L3 → L7 verdicts (`DNS_POISONING_OR_HIJACK`, `IPV6_BROKEN_DUALSTACK`, `IP_BLOCKED_OR_BLACKHOLED`, `PATH_MTU_BLACKHOLE`, `TLS_DPI_SNI_RST`, `TLS_DPI_THROTTLE_16KB`, `TLS_CERT_MITM_OR_INVALID`, `UDP_BLOCKED_OR_THROTTLED`, `QUIC_BLOCKED_OR_FAILED`, `PEERING_CONGESTION_OR_DETOUR` with ICMP rate-limiting immunity, `L7_WAF_OR_GEO_BLOCK`, `L7_ORIGIN_ERROR`).
-- **Distributed Control Plane, Embedded Web Console & Baseline Diff (`internal/server`, `internal/agent`, `web/`)**:
-  - Built-in `go:embed` dark-mode Web Console at `GET /` (ASN incident aggregation, online PoP inventory, on-demand task dispatch, report waterfall & MTR viewer, EN/ZH/RU switcher).
-  - Automatic player-vs-PoP **Baseline Diff** (`SINGLE_USER_LOCAL` vs `ISP_REGIONAL_OUTAGE` vs `ORIGIN_OR_CDN_OUTAGE`) with `/24` & `/48` client IP anonymization by default.
-  - Pluggable storage: **SQLite** (zero-ops default), **PostgreSQL** (`pgx/v5`), and **Hybrid PostgreSQL/SQLite + ClickHouse** (`sqlite+clickhouse` / `postgres+clickhouse`).
-  - Aggregated ASN alerts to **Lark/Feishu, Slack, or generic JSON Webhooks** + Prometheus `/metrics`.
+- **Distributed Control Plane, 3-View Heatmap Console & Baseline Diff (`internal/server`, `internal/agent`, `web/`)**:
+  - Built-in `go:embed` offline Web Console at `GET /` (zero external CDN): **3-View Linked Heatmap** (World Geo Choropleth with Global/RU/SEA/EU focus + Spatial Attribution Matrix `Region/ASN × Target/Protocol` + Time-Bucket Heatmap separating PoP Probe Health from Player Incident Reports), **MTR Path Side-by-Side Diff**, online PoP inventory, on-demand task dispatch, waterfall inspector, and EN/ZH/RU switcher.
+  - Automatic player-vs-PoP **Baseline Diff** (`SINGLE_USER_LOCAL` vs `ISP_REGIONAL_OUTAGE` vs `ORIGIN_OR_CDN_OUTAGE`), read-only customer support share links (`GET /s/{token}`), standalone offline HTML export (`vantaprobe diag --html`), and remote diagnostic profile distribution (`GET /api/v1/profiles/{name}`).
+  - Pluggable storage with SQL push-down aggregation & automatic TTL retention (`retention_days`): **SQLite** (WAL read/write split zero-ops default), **PostgreSQL** (`pgx/v5`), and **Hybrid PostgreSQL/SQLite + ClickHouse**.
+  - **Proactive PoP Synthetic Alerting + Recovery (`[FIRING]` / `[RESOLVED]`)** alongside ASN incident alerts to **Lark/Feishu, Slack, or generic JSON Webhooks**, `trusted_proxies` CIDR allowlist, and cardinality-bounded Prometheus `/metrics`.
 
 ---
 

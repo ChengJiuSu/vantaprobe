@@ -96,12 +96,15 @@ func migratePostgres(ctx context.Context, db *sql.DB) error {
 			overall_status TEXT NOT NULL,
 			scope TEXT NOT NULL DEFAULT '',
 			verdict_codes_json TEXT NOT NULL DEFAULT '[]',
+			share_token TEXT NOT NULL DEFAULT '',
 			report_json TEXT NOT NULL,
 			diff_json TEXT NOT NULL DEFAULT '',
 			created_at BIGINT NOT NULL
 		);`,
+		`ALTER TABLE diag_reports ADD COLUMN IF NOT EXISTS share_token TEXT NOT NULL DEFAULT '';`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_diag_reports_created ON diag_reports(created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_diag_reports_asn ON diag_reports(country, asn, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_diag_reports_share_token ON diag_reports(share_token);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
@@ -380,10 +383,10 @@ func (p *PostgresStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord
 		vcJSON = string(b)
 	}
 	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 	`, rec.ReportID, rec.ProfileName, rec.Region, rec.Country, rec.ASN, rec.ISP,
-		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
+		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ShareToken, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
 	if err != nil && isPostgresUniqueErr(err) {
 		return ErrReportAlreadyExists
 	}
@@ -401,7 +404,7 @@ func isPostgresUniqueErr(err error) bool {
 // GetDiagReport fetches a single report by ID.
 func (p *PostgresStore) GetDiagReport(ctx context.Context, reportID string) (*DiagReportRecord, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
 		FROM diag_reports WHERE report_id = $1
 	`, reportID)
 
@@ -411,7 +414,35 @@ func (p *PostgresStore) GetDiagReport(ctx context.Context, reportID string) (*Di
 		createdNS int64
 	)
 	if err := row.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(vcJSON), &rec.VerdictCodes)
+	rec.CreatedAt = time.Unix(0, createdNS).UTC()
+	return &rec, nil
+}
+
+// GetDiagReportByShareToken fetches a single report by its unguessable read-only share token.
+func (p *PostgresStore) GetDiagReportByShareToken(ctx context.Context, shareToken string) (*DiagReportRecord, error) {
+	tok := strings.TrimSpace(shareToken)
+	if tok == "" {
+		return nil, nil
+	}
+	row := p.db.QueryRowContext(ctx, `
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
+		FROM diag_reports WHERE share_token = $1
+	`, tok)
+
+	var (
+		rec       DiagReportRecord
+		vcJSON    string
+		createdNS int64
+	)
+	if err := row.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
+		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -428,7 +459,7 @@ func (p *PostgresStore) ListDiagReports(ctx context.Context, limit int) ([]DiagR
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
 		FROM diag_reports ORDER BY created_at DESC LIMIT $1
 	`, limit)
 	if err != nil {
@@ -444,7 +475,7 @@ func (p *PostgresStore) ListDiagReports(ctx context.Context, limit int) ([]DiagR
 			createdNS int64
 		)
 		if err := rows.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-			&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+			&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(vcJSON), &rec.VerdictCodes)

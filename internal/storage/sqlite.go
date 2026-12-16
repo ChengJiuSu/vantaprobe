@@ -104,6 +104,7 @@ func migrateSQLite(db *sql.DB) error {
 			overall_status TEXT NOT NULL,
 			scope TEXT NOT NULL DEFAULT '',
 			verdict_codes_json TEXT NOT NULL DEFAULT '[]',
+			share_token TEXT NOT NULL DEFAULT '',
 			report_json TEXT NOT NULL,
 			diff_json TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
@@ -122,6 +123,7 @@ func migrateSQLite(db *sql.DB) error {
 		`ALTER TABLE probe_runs ADD COLUMN target_host TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE probe_runs ADD COLUMN target_port INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE probe_runs ADD COLUMN target_path TEXT NOT NULL DEFAULT '/'`,
+		`ALTER TABLE diag_reports ADD COLUMN share_token TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, stmt := range alterStmts {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
@@ -136,6 +138,9 @@ func migrateSQLite(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_probe_runs_analytics ON probe_runs(created_at DESC, protocol, target_host, region, country, asn, success, duration_ms, error_code)`); err != nil {
 		return fmt.Errorf("sqlite analytics covering index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_diag_reports_share_token ON diag_reports(share_token)`); err != nil {
+		return fmt.Errorf("sqlite share_token index: %w", err)
 	}
 	if err := backfillSQLiteCanonicalTargets(db); err != nil {
 		return err
@@ -414,10 +419,10 @@ func (s *SQLiteStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord) 
 		vcJSON = string(b)
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO diag_reports (report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, rec.ReportID, rec.ProfileName, rec.Region, rec.Country, rec.ASN, rec.ISP,
-		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
+		rec.ClientIPAnon, rec.OverallStatus, rec.Scope, vcJSON, rec.ShareToken, rec.ReportJSON, rec.DiffJSON, rec.CreatedAt.UTC().UnixNano())
 	if err != nil && isSQLiteUniqueErr(err) {
 		return ErrReportAlreadyExists
 	}
@@ -435,7 +440,7 @@ func isSQLiteUniqueErr(err error) bool {
 // GetDiagReport retrieves a single diagnostic report by ReportID.
 func (s *SQLiteStore) GetDiagReport(ctx context.Context, reportID string) (*DiagReportRecord, error) {
 	row := s.readDB.QueryRowContext(ctx, `
-		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
 		FROM diag_reports WHERE report_id = ?
 	`, reportID)
 
@@ -445,7 +450,35 @@ func (s *SQLiteStore) GetDiagReport(ctx context.Context, reportID string) (*Diag
 		createdNS int64
 	)
 	if err := row.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(vcJSON), &rec.VerdictCodes)
+	rec.CreatedAt = time.Unix(0, createdNS).UTC()
+	return &rec, nil
+}
+
+// GetDiagReportByShareToken retrieves a single diagnostic report by its unguessable read-only share token.
+func (s *SQLiteStore) GetDiagReportByShareToken(ctx context.Context, shareToken string) (*DiagReportRecord, error) {
+	tok := strings.TrimSpace(shareToken)
+	if tok == "" {
+		return nil, nil
+	}
+	row := s.readDB.QueryRowContext(ctx, `
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
+		FROM diag_reports WHERE share_token = ?
+	`, tok)
+
+	var (
+		rec       DiagReportRecord
+		vcJSON    string
+		createdNS int64
+	)
+	if err := row.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
+		&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -462,7 +495,7 @@ func (s *SQLiteStore) ListDiagReports(ctx context.Context, limit int) ([]DiagRep
 		limit = 50
 	}
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
+		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, share_token, report_json, diff_json, created_at
 		FROM diag_reports ORDER BY created_at DESC LIMIT ?
 	`, limit)
 	if err != nil {
@@ -478,7 +511,7 @@ func (s *SQLiteStore) ListDiagReports(ctx context.Context, limit int) ([]DiagRep
 			createdNS int64
 		)
 		if err := rows.Scan(&rec.ReportID, &rec.ProfileName, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-			&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
+			&rec.ClientIPAnon, &rec.OverallStatus, &rec.Scope, &vcJSON, &rec.ShareToken, &rec.ReportJSON, &rec.DiffJSON, &createdNS); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(vcJSON), &rec.VerdictCodes)

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -50,9 +51,17 @@ type AgentHub struct {
 	agentToken string
 	logger     *slog.Logger
 
-	mu      sync.RWMutex
-	agents  map[string]*agentConn
-	pending map[string]chan protocol.TaskResult
+	mu       sync.RWMutex
+	agents   map[string]*agentConn
+	pending  map[string]chan protocol.TaskResult
+	onResult func(context.Context, storage.ProbeRunRecord)
+}
+
+// SetProbeObserver registers an optional callback invoked whenever a probe run is persisted.
+func (h *AgentHub) SetProbeObserver(fn func(context.Context, storage.ProbeRunRecord)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onResult = fn
 }
 
 // NewAgentHub constructs an AgentHub.
@@ -293,11 +302,9 @@ func (h *AgentHub) recordProbeRun(taskID string, info protocol.AgentInfo, res *m
 	if h.metrics != nil {
 		h.metrics.ObserveProbeRun(res.Protocol, info.Region, res.Success, string(res.ErrorCode), res.DurationMS)
 	}
-	if h.store == nil {
-		return
-	}
 	raw, _ := json.Marshal(res)
-	_ = h.store.SaveProbeRun(context.Background(), storage.ProbeRunRecord{
+	host, port, path := storage.ParseCanonicalTarget(res.Target, res.Protocol)
+	rec := storage.ProbeRunRecord{
 		TaskID:     taskID,
 		AgentID:    info.ID,
 		Region:     info.Region,
@@ -305,13 +312,25 @@ func (h *AgentHub) recordProbeRun(taskID string, info protocol.AgentInfo, res *m
 		ASN:        info.ASN,
 		ISP:        info.ISP,
 		Target:     res.Target,
+		TargetHost: host,
+		TargetPort: port,
+		TargetPath: path,
 		Protocol:   res.Protocol,
 		Success:    res.Success,
 		ErrorCode:  string(res.ErrorCode),
 		DurationMS: res.DurationMS,
 		ResultJSON: string(raw),
 		CreatedAt:  time.Now().UTC(),
-	})
+	}
+	if h.store != nil {
+		_ = h.store.SaveProbeRun(context.Background(), rec)
+	}
+	h.mu.RLock()
+	obs := h.onResult
+	h.mu.RUnlock()
+	if obs != nil {
+		obs(context.Background(), rec)
+	}
 }
 
 func (h *AgentHub) matchAgents(selector map[string]string) []*agentConn {
@@ -382,11 +401,16 @@ func newTaskID() string {
 }
 
 func checkBearerOrQueryToken(r *http.Request, expected string) bool {
+	if expected == "" {
+		return false
+	}
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		if strings.TrimSpace(auth[7:]) == expected {
+		got := strings.TrimSpace(auth[7:])
+		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
 			return true
 		}
 	}
-	return r.URL.Query().Get("token") == expected
+	qTok := r.URL.Query().Get("token")
+	return subtle.ConstantTimeCompare([]byte(qTok), []byte(expected)) == 1
 }
