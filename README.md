@@ -1,5 +1,7 @@
 # VantaProbe
 
+**English** | [简体中文](./README_ZH.md)
+
 **VantaProbe** is an open-source, pure-Go (`CGO_ENABLED=0`) distributed network probing and automated root-cause diagnostic platform tailored for global game operations — built to pinpoint localized player login failures, ISP-edge interference, and cross-border routing anomalies across **Russia (RU)**, **Southeast Asia (SEA)**, and **Europe (EU)**.
 
 - Architecture & Design: [docs/architecture-plan.md](./docs/architecture-plan.md)
