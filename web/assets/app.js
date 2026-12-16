@@ -476,9 +476,18 @@
       var saved = sessionStorage.getItem("vp_admin_token");
       if (saved) tokInput.value = saved;
     } catch (_) {}
+    tokInput.addEventListener("input", function () {
+      try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
+    });
     tokInput.addEventListener("change", function () {
       try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
       loadAll(true);
+    });
+    tokInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
+        loadAll(true);
+      }
     });
   }
 

@@ -29,8 +29,8 @@ services:
       - --config=${SERVER_CONFIG:-/app/configs/server.example.yaml}
       - --listen=:8080
       - --dsn=/data/vantaprobe.db
-      - --agent-token=${AGENT_TOKEN:-change-me-agent-token}
-      - --admin-token=${ADMIN_TOKEN:-change-me-admin-token}
+      - --agent-token=${AGENT_TOKEN:-}
+      - --admin-token=${ADMIN_TOKEN:-}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
       interval: 15s

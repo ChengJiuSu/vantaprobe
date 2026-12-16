@@ -12,8 +12,9 @@ AGENT_TOKEN  ?= dev-agent
 ADMIN_TOKEN  ?= dev-admin
 AGENT_ID     ?= pop-ru-mow-1
 AGENT_TAGS     ?= region=RU,country=RU,asn=12389,isp=Rostelecom
-DOCKER_COMPOSE ?= docker compose
-GO_IMAGE       ?= golang:1.26-alpine
+DOCKER_COMPOSE   ?= docker compose
+COMPOSE_ENV_FILE := $(if $(wildcard deployments/.env),--env-file deployments/.env,)
+GO_IMAGE         ?= golang:1.26-alpine
 ALPINE_IMAGE   ?= alpine:3.21
 GOPROXY        ?= https://proxy.golang.org,direct
 
@@ -93,24 +94,24 @@ dev-cluster: build ## Run Server + 3 regional PoP Agents (RU/SEA/EU) locally wit
 		wait'
 
 docker-server-up: ## Build and start ONLY the Control Plane Server via Docker Compose (production)
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml build \
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.server.yml build \
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
 		--build-arg GOPROXY=$(GOPROXY)
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml up -d
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.server.yml up -d
 
 docker-server-down: ## Stop the Docker Compose Control Plane Server
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml down
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.server.yml down
 
 docker-agent-up: ## Build and start ONLY a Regional PoP Agent via Docker Compose (configure deployments/.env)
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml build \
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.agent.yml build \
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
 		--build-arg GOPROXY=$(GOPROXY)
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml up -d
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.agent.yml up -d
 
 docker-agent-down: ## Stop the Docker Compose PoP Agent
-	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml down
+	$(DOCKER_COMPOSE) $(COMPOSE_ENV_FILE) -f deployments/docker-compose.agent.yml down
 
 docker-up: ## Local demo: build once and launch Server + 3 simulated Agents on one host
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml build \
