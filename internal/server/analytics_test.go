@@ -121,3 +121,54 @@ func TestAnalyticsHeatmapAPI_ProbesReportsAndAssets(t *testing.T) {
 		t.Fatalf("expected 1 expired probe run pruned, got %+v", pruned)
 	}
 }
+
+func TestAnalyticsHeatmapAPI_MultipleDomainsSameAgent(t *testing.T) {
+	store, err := storage.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	ctx := context.Background()
+
+	_ = store.SaveProbeRun(ctx, storage.ProbeRunRecord{
+		TaskID: "d1", AgentID: "homelab-chengdu", Region: "Asia", Country: "CN", ASN: 4134, ISP: "China-Telecom",
+		Target: "https://consul.monitor.gamesre.net/v1/status/leader", Protocol: "https", Success: true, DurationMS: 120, CreatedAt: now.Add(-2 * time.Minute),
+	})
+	_ = store.SaveProbeRun(ctx, storage.ProbeRunRecord{
+		TaskID: "d2", AgentID: "homelab-chengdu", Region: "Asia", Country: "CN", ASN: 4134, ISP: "China-Telecom",
+		Target: "https://alertmgr.monitor.gamesre.net/-/healthy", Protocol: "https", Success: true, DurationMS: 95, CreatedAt: now.Add(-1 * time.Minute),
+	})
+
+	srv := server.New(config.DefaultServerConfig(), store, nil, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/v1/analytics/heatmap?layer=probes&window=6h")
+	if err != nil {
+		t.Fatalf("GET probes heatmap failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var hm server.HeatmapResponse
+	if err := json.NewDecoder(resp.Body).Decode(&hm); err != nil {
+		t.Fatalf("decode heatmap: %v", err)
+	}
+	if hm.Probes == nil || hm.Probes.TotalRuns != 2 || len(hm.Probes.Matrix) != 2 {
+		t.Fatalf("expected 2 distinct domain matrix cells, got %+v", hm.Probes)
+	}
+	hosts := map[string]bool{}
+	for _, cell := range hm.Probes.Matrix {
+		if cell.Protocol != "http" {
+			t.Fatalf("expected canonical protocol 'http', got %q", cell.Protocol)
+		}
+		if cell.LastSeenAt.IsZero() {
+			t.Fatalf("expected LastSeenAt populated for matrix cell %+v", cell)
+		}
+		hosts[cell.TargetHost] = true
+	}
+	if !hosts["consul.monitor.gamesre.net"] || !hosts["alertmgr.monitor.gamesre.net"] {
+		t.Fatalf("expected both configured domains in matrix, got %+v", hosts)
+	}
+}

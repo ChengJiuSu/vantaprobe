@@ -310,7 +310,7 @@ func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, fmt.Sprintf("protocol = $%d", idx))
-		args = append(args, strings.ToLower(strings.TrimSpace(filter.Protocol)))
+		args = append(args, normalizeProtocol(filter.Protocol))
 		idx++
 	}
 	if filter.Region != "" {

@@ -31,9 +31,17 @@ func NewScheduler(hub *AgentHub, tasks []config.ScheduledTask, logger *slog.Logg
 
 // Start launches ticker loops for all configured scheduled tasks until ctx is canceled.
 func (s *Scheduler) Start(ctx context.Context) {
+	if len(s.tasks) > 0 {
+		s.logger.Info("scheduler started", "component", "scheduler", "tasks", len(s.tasks))
+	}
 	for _, task := range s.tasks {
 		interval := config.ParseDurationOr(task.Interval, 60*time.Second)
 		t := task
+		if t.Request.Protocol == "" || t.Request.Target == "" {
+			s.logger.Warn("scheduled task missing protocol or target", "component", "scheduler", "task", t.Name, "protocol", t.Request.Protocol, "target", t.Request.Target)
+		} else {
+			s.logger.Info("scheduled task registered", "component", "scheduler", "task", t.Name, "interval", interval.String(), "protocol", t.Request.Protocol, "target", t.Request.Target, "selector", t.Selector)
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -51,10 +59,30 @@ func (s *Scheduler) Start(ctx context.Context) {
 					taskID, outcomes, err := s.hub.Dispatch(runCtx, t.Selector, t.Request)
 					cancel()
 					if err != nil {
-						s.logger.Debug("scheduled dispatch skipped", "component", "scheduler", "task", t.Name, "err", err)
+						s.logger.Warn("scheduled dispatch skipped", "component", "scheduler", "task", t.Name, "selector", t.Selector, "online_agents", s.hub.OnlineCount(), "err", err)
 						continue
 					}
-					s.logger.Info("scheduled task completed", "component", "scheduler", "task", t.Name, "task_id", taskID, "agents", len(outcomes))
+					var (
+						okCount   int
+						errCount  int
+						sampleErr string
+					)
+					for _, o := range outcomes {
+						if o.Result != nil {
+							okCount++
+						}
+						if o.Error != "" {
+							errCount++
+							if sampleErr == "" {
+								sampleErr = o.Error
+							}
+						}
+					}
+					if errCount > 0 {
+						s.logger.Warn("scheduled task finished with agent errors", "component", "scheduler", "task", t.Name, "task_id", taskID, "protocol", t.Request.Protocol, "target", t.Request.Target, "ok", okCount, "errors", errCount, "sample_error", sampleErr)
+						continue
+					}
+					s.logger.Info("scheduled task completed", "component", "scheduler", "task", t.Name, "task_id", taskID, "agents", okCount)
 				}
 			}
 		}()

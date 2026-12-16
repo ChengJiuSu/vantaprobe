@@ -54,7 +54,7 @@ func (q HeatmapQuery) Normalize(now time.Time) HeatmapQuery {
 	q.Region = strings.ToUpper(strings.TrimSpace(q.Region))
 	q.Country = strings.ToUpper(strings.TrimSpace(q.Country))
 	q.Target = NormalizeHost(q.Target)
-	q.Protocol = strings.ToLower(strings.TrimSpace(q.Protocol))
+	q.Protocol = normalizeProtocol(q.Protocol)
 	return q
 }
 
@@ -155,6 +155,7 @@ type MatrixHeatmapCell struct {
 	EstP95MS     float64        `json:"est_p95_ms"`
 	Buckets      LatencyBuckets `json:"latency_buckets"`
 	TopError     string         `json:"top_error,omitempty"`
+	LastSeenAt   time.Time      `json:"last_seen_at,omitempty"`
 }
 
 // TimeseriesHeatmapCell aggregates probe health per (TimeBucket, Region, Country, ASN).

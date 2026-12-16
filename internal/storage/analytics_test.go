@@ -96,6 +96,11 @@ func TestSQLiteAnalytics_HeatmapSummaryAndPrune(t *testing.T) {
 	if len(hm.Matrix) != 4 {
 		t.Fatalf("expected 4 matrix cells, got %d: %+v", len(hm.Matrix), hm.Matrix)
 	}
+	for _, mc := range hm.Matrix {
+		if mc.LastSeenAt.IsZero() {
+			t.Fatalf("expected matrix cell LastSeenAt populated, got %+v", mc)
+		}
+	}
 	if len(hm.Timeseries) == 0 {
 		t.Fatalf("expected non-empty timeseries cells")
 	}
@@ -186,6 +191,7 @@ func TestClickHouseHybridStore_AnalyticsAndPrune(t *testing.T) {
 					"target_host": "login.game.test", "protocol": "tls",
 					"total": "4", "ok_cnt": "1", "avg_ms": 110.0, "max_ms": 220.0,
 					"b1": "1", "b2": "2", "b3": "1", "b4": "0", "b5": "0", "top_err": "TLS_HANDSHAKE_RST",
+					"last_seen_ns": time.Now().UTC().UnixNano(),
 				}},
 			})
 		case strings.Contains(q, "GROUP BY bucket_ns"):
@@ -227,7 +233,7 @@ func TestClickHouseHybridStore_AnalyticsAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hybrid heatmap: %v", err)
 	}
-	if hm.TotalRuns != 4 || len(hm.Geo) != 1 || len(hm.Matrix) != 1 || len(hm.Timeseries) != 1 {
+	if hm.TotalRuns != 4 || len(hm.Geo) != 1 || len(hm.Matrix) != 1 || len(hm.Timeseries) != 1 || hm.Matrix[0].LastSeenAt.IsZero() {
 		t.Fatalf("unexpected hybrid heatmap: %+v", hm)
 	}
 

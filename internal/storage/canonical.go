@@ -68,7 +68,7 @@ func NormalizePath(p string) string {
 
 // DefaultPortForProto returns the default transport port for port-scoped protocols.
 func DefaultPortForProto(proto string) int {
-	switch strings.ToLower(strings.TrimSpace(proto)) {
+	switch normalizeProtocol(proto) {
 	case "tcp", "tls", "http", "quic":
 		return 443
 	case "udp":
@@ -80,8 +80,16 @@ func DefaultPortForProto(proto string) int {
 	}
 }
 
+func normalizeProtocol(proto string) string {
+	p := strings.ToLower(strings.TrimSpace(proto))
+	if p == "https" {
+		return "http"
+	}
+	return p
+}
+
 func fillCanonicalTarget(rec *ProbeRunRecord) {
-	rec.Protocol = strings.ToLower(strings.TrimSpace(rec.Protocol))
+	rec.Protocol = normalizeProtocol(rec.Protocol)
 	rec.Region = strings.ToUpper(strings.TrimSpace(rec.Region))
 	rec.Country = strings.ToUpper(strings.TrimSpace(rec.Country))
 

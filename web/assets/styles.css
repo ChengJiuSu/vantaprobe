@@ -130,6 +130,7 @@ main { max-width: 1460px; margin: 0 auto; padding: 18px 24px 56px; }
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 12px 14px;
+  min-width: 0;
 }
 .sub-card h3 {
   margin: 0 0 10px;
@@ -289,6 +290,11 @@ main { max-width: 1460px; margin: 0 auto; padding: 18px 24px 56px; }
   cursor: default;
 }
 .hm-cell.empty-cell:hover { transform: none; border-color: rgba(255,255,255,0.06); }
+.hm-cell.stale-cell {
+  background: var(--nodata);
+  color: #64748b;
+  border-color: rgba(139, 157, 199, 0.22);
+}
 .ts-cell {
   min-width: 32px;
   height: 24px;

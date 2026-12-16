@@ -121,7 +121,8 @@ func (s *PostgresStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQuery) (
 			SUM(CASE WHEN duration_ms >= 150 AND duration_ms < 300 THEN 1 ELSE 0 END) AS b3,
 			SUM(CASE WHEN duration_ms >= 300 AND duration_ms < 800 THEN 1 ELSE 0 END) AS b4,
 			SUM(CASE WHEN duration_ms >= 800 THEN 1 ELSE 0 END) AS b5,
-			COALESCE(MAX(CASE WHEN NOT success AND error_code != '' THEN error_code ELSE '' END), '') AS top_err
+			COALESCE(MAX(CASE WHEN NOT success AND error_code != '' THEN error_code ELSE '' END), '') AS top_err,
+			COALESCE(MAX(created_at), 0) AS last_seen_ns
 		FROM probe_runs
 		WHERE %s
 		GROUP BY region, eff_country, asn, target_host, protocol
@@ -134,11 +135,17 @@ func (s *PostgresStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQuery) (
 	}
 	defer mRows.Close()
 	for mRows.Next() {
-		var c MatrixHeatmapCell
+		var (
+			c          MatrixHeatmapCell
+			lastSeenNS int64
+		)
 		if err := mRows.Scan(&c.Region, &c.Country, &c.ASN, &c.ISP, &c.TargetHost, &c.Protocol,
 			&c.Total, &c.SuccessCount, &c.AvgMS, &c.MaxMS,
-			&c.Buckets.LT50MS, &c.Buckets.B50_150, &c.Buckets.B150_300, &c.Buckets.B300_800, &c.Buckets.GT800MS, &c.TopError); err != nil {
+			&c.Buckets.LT50MS, &c.Buckets.B50_150, &c.Buckets.B150_300, &c.Buckets.B300_800, &c.Buckets.GT800MS, &c.TopError, &lastSeenNS); err != nil {
 			return nil, err
+		}
+		if lastSeenNS > 0 {
+			c.LastSeenAt = time.Unix(0, lastSeenNS).UTC()
 		}
 		c.FailCount = c.Total - c.SuccessCount
 		c.SuccessRate = calcSuccessRate(c.SuccessCount, c.Total)

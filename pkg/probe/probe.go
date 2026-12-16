@@ -54,11 +54,15 @@ func (r *Registry) Register(p Prober) {
 	r.probers[strings.ToLower(p.Name())] = p
 }
 
-// Get retrieves a prober by protocol name.
+// Get retrieves a prober by protocol name (accepts "https" as an alias for "http").
 func (r *Registry) Get(name string) (Prober, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	p, ok := r.probers[strings.ToLower(name)]
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "https" {
+		key = "http"
+	}
+	p, ok := r.probers[key]
 	return p, ok
 }
 

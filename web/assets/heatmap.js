@@ -247,6 +247,27 @@ window.VantaHeatmap = (function () {
     });
   }
 
+  var MATRIX_HIDE_INACTIVE_MS = 60 * 60 * 1000; // Hide inactive ASN/target cells after 1 hour without telemetry
+  var MATRIX_STALE_GRACE_MS = 5 * 60 * 1000;    // Grace period before marking a missed-bucket cell stale
+
+  function effectiveCountry(country, region) {
+    var c = String(country || "").trim().toUpperCase();
+    if (c.length === 2) return c;
+    var r = String(region || "").trim().toUpperCase();
+    if (r.length === 2 && r !== "EU") return r;
+    return c || r;
+  }
+
+  function formatAgeShort(ms) {
+    if (isNaN(ms) || ms < 0) return "";
+    var mins = Math.floor(ms / 60000);
+    if (mins < 1) return "<1m ago";
+    if (mins < 60) return mins + "m ago";
+    var hrs = Math.floor(mins / 60);
+    var rem = mins % 60;
+    return rem > 0 ? (hrs + "h " + rem + "m ago") : (hrs + "h ago");
+  }
+
   // 2. Render Spatial Attribution Matrix Heatmap
   function renderMatrix(container, inspectorEl, data, opts) {
     container.textContent = "";
@@ -259,23 +280,80 @@ window.VantaHeatmap = (function () {
       return;
     }
 
+    var nowMs = data && data.until ? Date.parse(data.until) : Date.now();
+    if (isNaN(nowMs)) nowMs = Date.now();
+    var bucketMs = ((data && data.bucket_sec) || 900) * 1000;
+
+    var onlineASNSet = {};
+    var hasAgentInventory = Array.isArray(opts.agents) && opts.agents.length > 0;
+    (opts.agents || []).forEach(function (a) {
+      if (String(a.status || "").toLowerCase() !== "online") return;
+      var ctry = effectiveCountry(a.country, a.region);
+      onlineASNSet[ctry + "|" + (a.asn || 0)] = true;
+    });
+
+    var latestBucketMs = NaN;
+    if (opts.layer === "probes") {
+      ((data.probes && data.probes.timeseries) || []).forEach(function (t) {
+        var bms = Date.parse(t.bucket_start);
+        if (!isNaN(bms) && (isNaN(latestBucketMs) || bms > latestBucketMs)) {
+          latestBucketMs = bms;
+        }
+      });
+    }
+
     var rowOrder = [];
     var colOrder = [];
     var rowSet = {};
     var colSet = {};
+    var rowHasActive = {};
     var grid = {};
+    var cellMeta = {};
     var maxReportCount = 0;
 
     cells.forEach(function (c) {
+      var isStale = false;
+      var ageMs = NaN;
+      if (opts.layer === "probes") {
+        var lastSeenMs = c.last_seen_at ? Date.parse(c.last_seen_at) : NaN;
+        if (!isNaN(lastSeenMs)) {
+          ageMs = Math.max(0, nowMs - lastSeenMs);
+          if (ageMs > MATRIX_HIDE_INACTIVE_MS) {
+            return;
+          }
+        }
+        var ctry = effectiveCountry(c.country, c.region);
+        var hasOnlineAgent = !hasAgentInventory || Boolean(onlineASNSet[ctry + "|" + (c.asn || 0)]);
+        var missedLatestBucket = !isNaN(lastSeenMs) && ageMs >= MATRIX_STALE_GRACE_MS &&
+          ((!isNaN(latestBucketMs) && lastSeenMs < latestBucketMs) || ageMs >= bucketMs);
+        isStale = !hasOnlineAgent || missedLatestBucket;
+      }
+
       var rk = rowEntityKey(c);
       var ck = opts.layer === "probes"
         ? (c.target_host + " (" + c.protocol + ")")
         : c.verdict_code;
       if (!rowSet[rk]) { rowSet[rk] = true; rowOrder.push(rk); }
       if (!colSet[ck]) { colSet[ck] = true; colOrder.push(ck); }
+      if (!isStale) rowHasActive[rk] = true;
       grid[rk + "||" + ck] = c;
+      cellMeta[rk + "||" + ck] = { stale: isStale, ageMs: ageMs };
       if (opts.layer === "reports" && c.count > maxReportCount) maxReportCount = c.count;
     });
+
+    if (rowOrder.length === 0) {
+      container.appendChild(el("div", "empty", "No active matrix telemetry in the last 1h."));
+      return;
+    }
+
+    if (opts.layer === "probes") {
+      rowOrder.sort(function (a, b) {
+        var aa = Boolean(rowHasActive[a]);
+        var bb = Boolean(rowHasActive[b]);
+        if (aa !== bb) return aa ? -1 : 1;
+        return 0;
+      });
+    }
 
     var table = el("table", "hm-table");
     var thead = document.createElement("thead");
@@ -295,6 +373,7 @@ window.VantaHeatmap = (function () {
       tr.appendChild(el("td", "row-label", rk));
       colOrder.forEach(function (ck) {
         var cell = grid[rk + "||" + ck];
+        var meta = cellMeta[rk + "||" + ck] || { stale: false, ageMs: NaN };
         var td = document.createElement("td");
         if (!cell) {
           td.className = "hm-cell empty-cell";
@@ -302,21 +381,30 @@ window.VantaHeatmap = (function () {
           tr.appendChild(td);
           return;
         }
-        td.className = "hm-cell";
-        var colStyle;
-        if (opts.layer === "probes") {
-          colStyle = metricColor(cell, opts.metric);
-          td.textContent = formatMetricShort(cell, opts.metric);
+        if (opts.layer === "probes" && meta.stale) {
+          td.className = "hm-cell stale-cell";
+          td.textContent = "-";
         } else {
-          colStyle = colorForIncidentCount(cell.count, maxReportCount);
-          td.textContent = String(cell.count);
+          td.className = "hm-cell";
+          var colStyle;
+          if (opts.layer === "probes") {
+            colStyle = metricColor(cell, opts.metric);
+            td.textContent = formatMetricShort(cell, opts.metric);
+          } else {
+            colStyle = colorForIncidentCount(cell.count, maxReportCount);
+            td.textContent = String(cell.count);
+          }
+          td.style.background = colStyle.bg;
+          td.style.color = colStyle.fg;
         }
-        td.style.background = colStyle.bg;
-        td.style.color = colStyle.fg;
 
         td.addEventListener("mousemove", function (ev) {
           var rows = [];
           if (opts.layer === "probes") {
+            if (meta.stale) {
+              var ageTxt = formatAgeShort(meta.ageMs);
+              rows.push(["Status", "Inactive / No monitoring" + (ageTxt ? " (" + ageTxt + ")" : "")]);
+            }
             rows.push(["Samples", cell.total + " (" + cell.success_count + " ok / " + cell.fail_count + " fail)"]);
             rows.push(["Success Rate", (cell.success_rate || 0).toFixed(1) + "%"]);
             rows.push(["Avg / Est P95 / Max", (cell.avg_ms || 0).toFixed(1) + " / " + (cell.est_p95_ms || 0).toFixed(1) + " / " + (cell.max_ms || 0).toFixed(1) + "ms"]);

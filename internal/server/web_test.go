@@ -59,6 +59,19 @@ func TestWebDashboardAndSummaryAPI(t *testing.T) {
 		t.Fatalf("expected embedded Web UI at /, status=%d", resp.StatusCode)
 	}
 
+	// 1b. Embedded frontend script persists and restores language selection
+	jsResp, err := http.Get(ts.URL + "/assets/app.js")
+	if err != nil {
+		t.Fatalf("GET /assets/app.js failed: %v", err)
+	}
+	jsBody, _ := io.ReadAll(jsResp.Body)
+	_ = jsResp.Body.Close()
+	if jsResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(jsBody), `LANG_STORAGE_KEY = "vantaprobe.lang"`) ||
+		!strings.Contains(string(jsBody), "applyLang(loadSavedLang(), false)") {
+		t.Fatalf("expected /assets/app.js to include language persistence, status=%d", jsResp.StatusCode)
+	}
+
 	// 2. Summary aggregation API returns ASN cluster
 	sResp, err := http.Get(ts.URL + "/api/v1/summary")
 	if err != nil {

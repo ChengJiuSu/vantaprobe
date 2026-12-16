@@ -210,7 +210,7 @@ func (c *ClickHouseProbeStore) ListProbeRuns(ctx context.Context, filter ProbeRu
 		clauses = append(clauses, fmt.Sprintf("target_path = '%s'", escapeCHString(NormalizePath(targetPath))))
 	}
 	if filter.Protocol != "" {
-		clauses = append(clauses, fmt.Sprintf("protocol = '%s'", escapeCHString(strings.ToLower(strings.TrimSpace(filter.Protocol)))))
+		clauses = append(clauses, fmt.Sprintf("protocol = '%s'", escapeCHString(normalizeProtocol(filter.Protocol))))
 	}
 	if filter.Region != "" {
 		clauses = append(clauses, fmt.Sprintf("region = '%s'", escapeCHString(strings.ToUpper(strings.TrimSpace(filter.Region)))))

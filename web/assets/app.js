@@ -56,6 +56,8 @@
     }
   };
 
+  var LANG_STORAGE_KEY = "vantaprobe.lang";
+
   var state = {
     lang: "en",
     layer: "probes",      // "probes" | "reports"
@@ -78,12 +80,55 @@
       .replace(/'/g, "&#39;");
   }
 
-  function applyLang(lang) {
-    state.lang = lang;
-    var dict = I18N[lang] || I18N.en;
-    document.getElementById("subtitle").textContent = dict.subtitle;
-    document.getElementById("refreshBtn").textContent = dict.refresh;
-    document.getElementById("dispatchBtn").textContent = dict.dispatch;
+  function normalizeLang(lang) {
+    if (lang && Object.prototype.hasOwnProperty.call(I18N, lang)) {
+      return lang;
+    }
+    return "en";
+  }
+
+  function loadSavedLang() {
+    try {
+      var saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+      if (saved && Object.prototype.hasOwnProperty.call(I18N, saved)) {
+        return saved;
+      }
+      return "en";
+    } catch (_) {
+      var select = document.getElementById("langSelect");
+      if (select && Object.prototype.hasOwnProperty.call(I18N, select.value)) {
+        return select.value;
+      }
+      return "en";
+    }
+  }
+
+  function saveLang(lang) {
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch (_) {}
+  }
+
+  function applyLang(lang, persist) {
+    var normalized = normalizeLang(lang);
+    state.lang = normalized;
+    if (persist) {
+      saveLang(normalized);
+    }
+    if (document.documentElement) {
+      document.documentElement.lang = normalized;
+    }
+    var langSelect = document.getElementById("langSelect");
+    if (langSelect && langSelect.value !== normalized) {
+      langSelect.value = normalized;
+    }
+    var dict = I18N[normalized] || I18N.en;
+    var subtitle = document.getElementById("subtitle");
+    if (subtitle) subtitle.textContent = dict.subtitle;
+    var refreshBtn = document.getElementById("refreshBtn");
+    if (refreshBtn) refreshBtn.textContent = dict.refresh;
+    var dispatchBtn = document.getElementById("dispatchBtn");
+    if (dispatchBtn) dispatchBtn.textContent = dict.dispatch;
     document.querySelectorAll("[data-i18n]").forEach(function (el) {
       var k = el.getAttribute("data-i18n");
       if (dict[k]) el.textContent = dict[k];
@@ -631,9 +676,17 @@
     }
   });
 
-  document.getElementById("langSelect").addEventListener("change", function (e) { applyLang(e.target.value); });
+  var langSelectEl = document.getElementById("langSelect");
+  if (langSelectEl) {
+    langSelectEl.addEventListener("change", function (e) { applyLang(e.target.value, true); });
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key === LANG_STORAGE_KEY || e.key === null) {
+      applyLang(loadSavedLang(), false);
+    }
+  });
   document.getElementById("refreshBtn").addEventListener("click", function () { loadAll(true); });
 
-  updateDynamicTitles();
+  applyLang(loadSavedLang(), false);
   initAuthAndLoad();
 })();

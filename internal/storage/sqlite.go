@@ -349,7 +349,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, "protocol = ?")
-		args = append(args, strings.ToLower(strings.TrimSpace(filter.Protocol)))
+		args = append(args, normalizeProtocol(filter.Protocol))
 	}
 	if filter.Region != "" {
 		clauses = append(clauses, "region = ?")

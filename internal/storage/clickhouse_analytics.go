@@ -150,7 +150,8 @@ func (c *ClickHouseProbeStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQ
 			countIf(duration_ms >= 150 AND duration_ms < 300) AS b3,
 			countIf(duration_ms >= 300 AND duration_ms < 800) AS b4,
 			countIf(duration_ms >= 800) AS b5,
-			maxIf(error_code, success = 0 AND error_code != '') AS top_err
+			maxIf(error_code, success = 0 AND error_code != '') AS top_err,
+			max(created_at) AS last_seen_ns
 		FROM probe_runs
 		WHERE %s
 		GROUP BY region, eff_country, asn, target_host, protocol
@@ -180,6 +181,7 @@ func (c *ClickHouseProbeStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQ
 			B4         any     `json:"b4"`
 			B5         any     `json:"b5"`
 			TopErr     string  `json:"top_err"`
+			LastSeenNS any     `json:"last_seen_ns"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(mRaw, &mParsed); err != nil {
@@ -194,6 +196,10 @@ func (c *ClickHouseProbeStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQ
 			B150_300: chAnyToInt(r.B3),
 			B300_800: chAnyToInt(r.B4),
 			GT800MS:  chAnyToInt(r.B5),
+		}
+		var lastSeen time.Time
+		if ns := chAnyToInt64(r.LastSeenNS); ns > 0 {
+			lastSeen = time.Unix(0, ns).UTC()
 		}
 		out.Matrix = append(out.Matrix, MatrixHeatmapCell{
 			Region:       r.Region,
@@ -211,6 +217,7 @@ func (c *ClickHouseProbeStore) QueryProbeHeatmap(ctx context.Context, q HeatmapQ
 			EstP95MS:     EstimateP95MS(b, r.AvgMS, r.MaxMS),
 			Buckets:      b,
 			TopError:     r.TopErr,
+			LastSeenAt:   lastSeen,
 		})
 	}
 
