@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ChengJiuSu/vantaprobe/internal/geoip"
 	"github.com/ChengJiuSu/vantaprobe/pkg/diagnose"
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/builtin"
@@ -21,6 +22,8 @@ func newDiagCmd() *cobra.Command {
 		outPath     string
 		jsonOutput  bool
 		concurrency int
+		geoipASN    string
+		geoipCity   string
 	)
 
 	cmd := &cobra.Command{
@@ -38,7 +41,13 @@ func newDiagCmd() *cobra.Command {
 				return err
 			}
 
-			runner := diagnose.NewRunner(builtin.NewRegistry())
+			geoReader, err := geoip.Open(geoipASN, geoipCity)
+			if err != nil {
+				return err
+			}
+			defer geoReader.Close()
+
+			runner := diagnose.NewRunner(builtin.NewRegistryWithGeo(geoReader))
 			if concurrency > 0 {
 				runner.Concurrency = concurrency
 			}
@@ -77,6 +86,8 @@ func newDiagCmd() *cobra.Command {
 	f.StringVarP(&outPath, "out", "o", "", "Write full structured JSON diagnostic bundle to file")
 	f.BoolVar(&jsonOutput, "json", false, "Print full JSON diagnostic report to stdout")
 	f.IntVar(&concurrency, "concurrency", 4, "Maximum targets to probe concurrently")
+	f.StringVar(&geoipASN, "geoip-asn", "", "Optional path to MaxMind GeoLite2-ASN.mmdb for MTR ASN annotations")
+	f.StringVar(&geoipCity, "geoip-city", "", "Optional path to MaxMind GeoLite2-City.mmdb for MTR country/city annotations")
 
 	return cmd
 }
@@ -91,19 +102,21 @@ func printDiagReport(r *model.DiagReport, outPath string) {
 	fmt.Printf("=================================================================\n\n")
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TARGET\tDNS\tTCPv4\tTCPv6\tTLS\tHTTP\tVERDICT")
+	fmt.Fprintln(tw, "TARGET\tDNS\tTCPv4\tTLS\tHTTP\tUDP\tQUIC\tPMTU\tVERDICT")
 	for _, res := range r.Results {
 		verdictCodes := make([]string, 0, len(res.Verdicts))
 		for _, v := range res.Verdicts {
 			verdictCodes = append(verdictCodes, string(v.Code))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			res.Target.Name,
 			shortProbeCell(res.DNS),
 			shortProbeCell(res.TCPv4),
-			shortProbeCell(res.TCPv6),
 			shortProbeCell(res.TLS),
 			shortProbeCell(res.HTTP),
+			shortProbeCell(res.UDP),
+			shortProbeCell(res.QUIC),
+			shortPMTUCell(res.PMTU),
 			strings.Join(verdictCodes, ","),
 		)
 	}
@@ -148,6 +161,16 @@ func shortProbeCell(p *model.ProbeResult) string {
 		return string(p.ErrorCode)
 	}
 	return "FAIL"
+}
+
+func shortPMTUCell(p *model.ProbeResult) string {
+	if p == nil || p.PMTU == nil {
+		return "-"
+	}
+	if p.Success {
+		return fmt.Sprintf("%dB", p.PMTU.DiscoveredMTU)
+	}
+	return fmt.Sprintf("%dB!", p.PMTU.DiscoveredMTU)
 }
 
 func fallbackStr(s, def string) string {

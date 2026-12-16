@@ -141,6 +141,10 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 	tcpProber, hasTCP := r.Registry.Get("tcp")
 	tlsProber, hasTLS := r.Registry.Get("tls")
 	httpProber, hasHTTP := r.Registry.Get("http")
+	udpProber, hasUDP := r.Registry.Get("udp")
+	quicProber, hasQUIC := r.Registry.Get("quic")
+	mtrProber, hasMTR := r.Registry.Get("mtr")
+	pmtuProber, hasPMTU := r.Registry.Get("pmtu")
 
 	resolvedV4 := ""
 	resolvedV6 := ""
@@ -263,6 +267,85 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 		})
 		if err == nil && res != nil {
 			out.HTTP = res
+		}
+	}
+
+	// Step 5: Optional L4 UDP game-gateway burst probe.
+	if hasUDP && tgt.CheckUDP && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+		udpPort := tgt.UDPPort
+		if udpPort <= 0 {
+			udpPort = tgt.Port
+		}
+		res, err := udpProber.Probe(ctx, model.ProbeRequest{
+			Protocol:  "udp",
+			Target:    tgt.Host,
+			Port:      udpPort,
+			Timeout:   timeout,
+			ResolveIP: activeIP,
+			UDP: &model.UDPRequestOptions{
+				PayloadHex:      tgt.UDPPayloadHex,
+				ExpectPrefixHex: tgt.UDPExpectPrefixHex,
+			},
+		})
+		if err == nil && res != nil {
+			out.UDP = res
+		}
+	}
+
+	// Step 6: Optional QUIC / HTTP3 probe.
+	if hasQUIC && tgt.CheckQUIC && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+		qPort := tgt.QUICPort
+		if qPort <= 0 {
+			qPort = tgt.Port
+		}
+		res, err := quicProber.Probe(ctx, model.ProbeRequest{
+			Protocol:  "quic",
+			Target:    tgt.Host,
+			Port:      qPort,
+			Timeout:   timeout,
+			ResolveIP: activeIP,
+			QUIC: &model.QUICRequestOptions{
+				ServerName:         tgt.Host,
+				InsecureSkipVerify: tgt.InsecureSkipVerify,
+			},
+		})
+		if err == nil && res != nil {
+			out.QUIC = res
+		}
+	}
+
+	// Step 7: Optional Path MTU binary-search probe.
+	if hasPMTU && tgt.CheckPMTU && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+		pmtuPort := tgt.PMTUPort
+		if pmtuPort <= 0 {
+			pmtuPort = 33434
+		}
+		res, err := pmtuProber.Probe(ctx, model.ProbeRequest{
+			Protocol:  "pmtu",
+			Target:    tgt.Host,
+			Port:      pmtuPort,
+			Timeout:   timeout,
+			ResolveIP: activeIP,
+			PMTU: &model.PMTURequestOptions{
+				ExpectReply: tgt.PMTUExpectReply,
+			},
+		})
+		if err == nil && res != nil {
+			out.PMTU = res
+		}
+	}
+
+	// Step 8: Optional MTR hop-by-hop trace with GeoIP/ASN enrichment.
+	if hasMTR && tgt.CheckMTR && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+		res, err := mtrProber.Probe(ctx, model.ProbeRequest{
+			Protocol:  "mtr",
+			Target:    tgt.Host,
+			Port:      tgt.Port,
+			Timeout:   timeout,
+			ResolveIP: activeIP,
+		})
+		if err == nil && res != nil {
+			out.MTR = res
 		}
 	}
 

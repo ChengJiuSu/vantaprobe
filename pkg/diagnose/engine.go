@@ -103,6 +103,36 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 		}
 	}
 
+	// 3.5 Layer 3 / Path MTU Blackhole (EU DS-Lite / PPPoE / tunnel MTU reduction)
+	if res.PMTU != nil && res.PMTU.PMTU != nil {
+		pd := res.PMTU.PMTU
+		if res.PMTU.ErrorCode == model.ErrPMTUReduced || (pd.DiscoveredMTU > 0 && pd.DiscoveredMTU < 1450) {
+			conf := 0.86
+			ev := []string{
+				fmt.Sprintf("PMTU binary search discovered effective MTU=%d bytes (range %d..%d, method=%s)", pd.DiscoveredMTU, pd.MinMTU, pd.MaxMTU, pd.Method),
+			}
+			tcpOK := res.TCPv4 != nil && res.TCPv4.Success
+			largeStall := (res.TLS != nil && res.TLS.ErrorCode == model.ErrTLSHandshakeTimeout) ||
+				(res.HTTP != nil && (res.HTTP.ErrorCode == model.ErrHTTPTTFBTimeout || res.HTTP.ErrorCode == model.ErrHTTPBodyStall))
+			if tcpOK && largeStall {
+				conf = 0.94
+				ev = append(ev, "TCP handshake succeeded while larger TLS/HTTP exchange stalled (classic Path MTU blackhole corroboration)")
+			}
+			verdicts = append(verdicts, model.Verdict{
+				Code:       model.VerdictPathMTUBlackhole,
+				Severity:   model.SeverityCritical,
+				Confidence: conf,
+				Summary:    fmt.Sprintf("Reduced Path MTU (%d bytes) / MTU blackhole detected toward %s", pd.DiscoveredMTU, res.Target.Host),
+				Evidence:   ev,
+				Recommendations: []string{
+					"Clamp TCP MSS (1360-1400 bytes) on game edge load balancers (especially for EU DS-Lite / PPPoE ISPs)",
+					"Trim TLS server certificate chains to avoid oversized multi-packet ServerHello/Certificate flights",
+					"Ensure edge firewalls do not drop ICMPv4 Type 3 Code 4 or ICMPv6 Type 2 (Packet Too Big)",
+				},
+			})
+		}
+	}
+
 	// 4. Layer 4.5 / TLS DPI SNI RST or Drop & Certificate MITM
 	if res.TLS != nil && !res.TLS.Success && res.TLS.TLS != nil {
 		td := res.TLS.TLS
@@ -214,6 +244,68 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 		}
 	}
 
+	// 5.5 Layer 4 / UDP Blocking, High Loss, or Heavy Jitter
+	if res.UDP != nil && !res.UDP.Success && res.UDP.UDP != nil {
+		ud := res.UDP.UDP
+		if res.UDP.ErrorCode == model.ErrUDPTimeout || res.UDP.ErrorCode == model.ErrUDPHighLoss {
+			conf := 0.85
+			ev := []string{
+				fmt.Sprintf("UDP (%s) mode=%s sent=%d received=%d loss=%.1f%% jitter=%.2fms out_of_order=%d",
+					ud.RemoteAddr, ud.Mode, ud.Sent, ud.Received, ud.LossPercent, ud.JitterMS, ud.OutOfOrderCount),
+			}
+			if res.TCPv4 != nil && res.TCPv4.Success {
+				conf = 0.94
+				ev = append(ev, fmt.Sprintf("TCPv4 to same target succeeded in %.2fms while UDP failed (UDP-specific blocking or throttling)", res.TCPv4.DurationMS))
+			}
+			verdicts = append(verdicts, model.Verdict{
+				Code:       model.VerdictUDPBlockedOrThrottled,
+				Severity:   model.SeverityCritical,
+				Confidence: conf,
+				Summary:    fmt.Sprintf("UDP traffic to %s is blocked or heavily degraded (%.1f%% loss)", res.Target.Host, ud.LossPercent),
+				Evidence:   ev,
+				Recommendations: []string{
+					"Provide TCP fallback or alternate UDP gateway ports for affected regions (common on RU ISPs and SEA mobile CGNAT)",
+					"Reduce UDP NAT keepalive interval (15-20s) and enable session migration independent of client source port",
+				},
+			})
+		}
+	}
+
+	// 5.6 Layer 4.5 / QUIC & HTTP/3 Blocked or Failed
+	if res.QUIC != nil && !res.QUIC.Success && res.QUIC.QUIC != nil {
+		qd := res.QUIC.QUIC
+		tcpOrHTTPOK := (res.TCPv4 != nil && res.TCPv4.Success) || (res.HTTP != nil && res.HTTP.Success)
+		sev := model.SeverityCritical
+		conf := 0.82
+		ev := []string{
+			fmt.Sprintf("QUIC/HTTP3 to %s failed: %s (%s)", qd.RemoteAddr, res.QUIC.ErrorCode, res.QUIC.ErrorMessage),
+		}
+		if tcpOrHTTPOK {
+			sev = model.SeverityWarning
+			conf = 0.92
+			ev = append(ev, "TCP/HTTP over TCP succeeded while UDP/QUIC failed (typical UDP-443/QUIC ISP filtering)")
+		}
+		verdicts = append(verdicts, model.Verdict{
+			Code:       model.VerdictQUICBlockedOrFailed,
+			Severity:   sev,
+			Confidence: conf,
+			Summary:    fmt.Sprintf("QUIC/HTTP3 connectivity to %s failed (%s)", res.Target.Host, res.QUIC.ErrorCode),
+			Evidence:   ev,
+			Recommendations: []string{
+				"Disable HTTP/3 (force HTTP/2 over TCP) for login and patch endpoints in affected regions (e.g., RU) to avoid QUIC fallback stalls",
+				"Verify UDP/443 ingress firewall rules and Alt-Svc header configuration",
+			},
+		})
+	}
+
+	// 5.7 Layer 3 / MTR Sustained Peering Congestion or Cross-Continent Route Detour
+	// Strictly obeys MTR Golden Rules: ignores isolated intermediate ICMP-rate-limited hops when destination has 0% loss.
+	if res.MTR != nil && res.MTR.MTR != nil && len(res.MTR.MTR.Hops) > 1 {
+		if mtrVerdict := analyzeMTR(res.Target.Host, res.MTR.MTR); mtrVerdict != nil {
+			verdicts = append(verdicts, *mtrVerdict)
+		}
+	}
+
 	// 6. Finalize: Healthy vs Unknown Failure fallback
 	if len(verdicts) == 0 {
 		if anyCriticalProbeFailed(res) {
@@ -298,16 +390,128 @@ func anyCriticalProbeFailed(res *model.TargetDiagResult) bool {
 	if res.HTTP != nil && !res.HTTP.Success {
 		return true
 	}
+	if res.UDP != nil && !res.UDP.Success {
+		return true
+	}
+	if res.QUIC != nil && !res.QUIC.Success {
+		return true
+	}
+	if res.PMTU != nil && !res.PMTU.Success {
+		return true
+	}
 	return false
 }
 
 func collectFailureStrings(res *model.TargetDiagResult) []string {
 	var out []string
-	probes := []*model.ProbeResult{res.DNS, res.TCPv4, res.TCPv6, res.TLS, res.HTTP}
+	probes := []*model.ProbeResult{res.DNS, res.TCPv4, res.TCPv6, res.TLS, res.HTTP, res.UDP, res.QUIC, res.MTR, res.PMTU}
 	for _, pr := range probes {
 		if pr != nil && !pr.Success {
 			out = append(out, fmt.Sprintf("%s failed: %s (%s)", pr.Protocol, pr.ErrorCode, pr.ErrorMessage))
 		}
 	}
 	return out
+}
+
+func analyzeMTR(host string, m *model.MTRDetails) *model.Verdict {
+	var responding []model.MTRHop
+	for _, h := range m.Hops {
+		if h.IP != "" {
+			responding = append(responding, h)
+		}
+	}
+	if len(responding) < 2 {
+		return nil
+	}
+
+	var evidence []string
+
+	// A. Sustained transit loss check: destination MUST also experience >= 3% loss.
+	dest := responding[len(responding)-1]
+	if dest.LossPercent >= 3.0 {
+		onset := dest
+		for i := len(responding) - 1; i >= 0; i-- {
+			if responding[i].LossPercent >= 3.0 {
+				onset = responding[i]
+			} else {
+				break
+			}
+		}
+		evidence = append(evidence, fmt.Sprintf(
+			"sustained packet loss starting at hop %d (%s, AS%d %s, %.1f%% loss) persisting to destination hop %d (%s, %.1f%% loss)",
+			onset.TTL, onset.IP, onset.ASN, onset.ISP, onset.LossPercent, dest.TTL, dest.IP, dest.LossPercent,
+		))
+	}
+
+	// B. Cross-continent detour check (e.g., SEA -> US -> SEA) or large ASN-boundary RTT spike.
+	if detourEv := detectRouteDetour(responding); detourEv != "" {
+		evidence = append(evidence, detourEv)
+	}
+
+	if len(evidence) == 0 {
+		return nil
+	}
+
+	sev := model.SeverityWarning
+	conf := 0.85
+	if dest.LossPercent >= 10.0 {
+		sev = model.SeverityCritical
+		conf = 0.90
+	}
+	return &model.Verdict{
+		Code:       model.VerdictPeeringCongestionDetour,
+		Severity:   sev,
+		Confidence: conf,
+		Summary:    fmt.Sprintf("Transit peering congestion or suboptimal route detour detected toward %s", host),
+		Evidence:   evidence,
+		Recommendations: []string{
+			"Correlate onset hop ASN/ISP peering quality during regional peak hours (e.g., EU DTAG 19:00-23:00 CET or SEA submarine cable transit)",
+			"Steer affected ASN traffic via direct-peering CDN PoP, multi-cloud Global Accelerator, or backup transit path",
+		},
+	}
+}
+
+func detectRouteDetour(hops []model.MTRHop) string {
+	seaCountries := map[string]bool{"ID": true, "VN": true, "PH": true, "TH": true, "MY": true, "SG": true}
+	firstCountry := ""
+	lastCountry := ""
+	sawUSMid := false
+	var usHop model.MTRHop
+
+	for _, h := range hops {
+		if h.Country == "" {
+			continue
+		}
+		if firstCountry == "" {
+			firstCountry = h.Country
+		}
+		lastCountry = h.Country
+	}
+	for i := 1; i < len(hops)-1; i++ {
+		if hops[i].Country == "US" {
+			sawUSMid = true
+			usHop = hops[i]
+			break
+		}
+	}
+
+	if seaCountries[firstCountry] && seaCountries[lastCountry] && sawUSMid {
+		return fmt.Sprintf("SEA-to-SEA path (%s -> %s) detoured through US at hop %d (%s, AS%d %s, avg=%.1fms)",
+			firstCountry, lastCountry, usHop.TTL, usHop.IP, usHop.ASN, usHop.ISP, usHop.AvgMS)
+	}
+
+	// Detect sharp RTT jump (>= 120ms) across an ASN boundary persisting to destination (>= 160ms).
+	dest := hops[len(hops)-1]
+	if dest.AvgMS >= 160.0 {
+		for i := 1; i < len(hops); i++ {
+			if hops[i].ASNChanged && hops[i-1].AvgMS > 0 && (hops[i].AvgMS-hops[i-1].AvgMS) >= 120.0 {
+				return fmt.Sprintf("sharp RTT jump (+%.1fms) at ASN boundary hop %d (%s AS%d %s -> %s AS%d %s)",
+					hops[i].AvgMS-hops[i-1].AvgMS,
+					hops[i-1].TTL, hops[i-1].IP, hops[i-1].ASN, hops[i-1].ISP,
+					hops[i].IP, hops[i].ASN, hops[i].ISP,
+				)
+			}
+		}
+	}
+	return ""
 }

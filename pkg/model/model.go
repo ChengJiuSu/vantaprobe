@@ -56,6 +56,10 @@ type ProbeRequest struct {
 	DNS  *DNSRequestOptions  `json:"dns,omitempty" yaml:"dns,omitempty"`
 	TLS  *TLSRequestOptions  `json:"tls,omitempty" yaml:"tls,omitempty"`
 	HTTP *HTTPRequestOptions `json:"http,omitempty" yaml:"http,omitempty"`
+	UDP  *UDPRequestOptions  `json:"udp,omitempty" yaml:"udp,omitempty"`
+	QUIC *QUICRequestOptions `json:"quic,omitempty" yaml:"quic,omitempty"`
+	MTR  *MTRRequestOptions  `json:"mtr,omitempty" yaml:"mtr,omitempty"`
+	PMTU *PMTURequestOptions `json:"pmtu,omitempty" yaml:"pmtu,omitempty"`
 }
 
 // DNSRequestOptions tunes DNS probing behavior.
@@ -95,6 +99,46 @@ type HTTPRequestOptions struct {
 	InsecureSkipVerify bool              `json:"insecure_skip_verify,omitempty" yaml:"insecure_skip_verify,omitempty"`
 }
 
+// UDPRequestOptions tunes UDP game-handshake / burst loss & jitter probing.
+type UDPRequestOptions struct {
+	// Count is the number of probe packets to send (defaults to 10).
+	Count int `json:"count,omitempty" yaml:"count,omitempty"`
+	// Interval is the spacing between probe packets (defaults to 50ms).
+	Interval time.Duration `json:"interval,omitempty" yaml:"interval,omitempty"`
+	// PayloadHex is an optional custom hex-encoded game handshake payload.
+	// When empty, VantaProbe sends its built-in sequenced echo packet ("VP01" + seq + ts).
+	PayloadHex string `json:"payload_hex,omitempty" yaml:"payload_hex,omitempty"`
+	// ExpectPrefixHex optionally validates the leading bytes of each UDP response.
+	ExpectPrefixHex string `json:"expect_prefix_hex,omitempty" yaml:"expect_prefix_hex,omitempty"`
+	// LossThresholdPercent marks the probe as UDP_HIGH_LOSS when exceeded (defaults to 5.0).
+	LossThresholdPercent float64 `json:"loss_threshold_percent,omitempty" yaml:"loss_threshold_percent,omitempty"`
+}
+
+// QUICRequestOptions tunes QUIC & HTTP/3 probing behavior.
+type QUICRequestOptions struct {
+	ServerName         string   `json:"server_name,omitempty" yaml:"server_name,omitempty"`
+	ALPN               []string `json:"alpn,omitempty" yaml:"alpn,omitempty"`
+	HTTP3Path          string   `json:"http3_path,omitempty" yaml:"http3_path,omitempty"`
+	ExpectedStatuses   []int    `json:"expected_statuses,omitempty" yaml:"expected_statuses,omitempty"`
+	InsecureSkipVerify bool     `json:"insecure_skip_verify,omitempty" yaml:"insecure_skip_verify,omitempty"`
+}
+
+// MTRRequestOptions tunes hop-by-hop route tracing and ASN enrichment.
+type MTRRequestOptions struct {
+	MaxHops int `json:"max_hops,omitempty" yaml:"max_hops,omitempty"`
+	Cycles  int `json:"cycles,omitempty" yaml:"cycles,omitempty"`
+	// PreferMode optionally selects "icmp" (default) or "tcp-fallback".
+	PreferMode string `json:"prefer_mode,omitempty" yaml:"prefer_mode,omitempty"`
+}
+
+// PMTURequestOptions tunes binary-search Path MTU discovery.
+type PMTURequestOptions struct {
+	MinMTU int `json:"min_mtu,omitempty" yaml:"min_mtu,omitempty"`
+	MaxMTU int `json:"max_mtu,omitempty" yaml:"max_mtu,omitempty"`
+	// ExpectReply requires an echo reply at each candidate size (ideal for local echo/blackhole tests).
+	ExpectReply bool `json:"expect_reply,omitempty" yaml:"expect_reply,omitempty"`
+}
+
 // ProbeResult is the structured output of any Prober implementation.
 type ProbeResult struct {
 	Protocol     string    `json:"protocol"`
@@ -111,6 +155,10 @@ type ProbeResult struct {
 	TCP  *TCPDetails  `json:"tcp,omitempty"`
 	TLS  *TLSDetails  `json:"tls,omitempty"`
 	HTTP *HTTPDetails `json:"http,omitempty"`
+	UDP  *UDPDetails  `json:"udp,omitempty"`
+	QUIC *QUICDetails `json:"quic,omitempty"`
+	MTR  *MTRDetails  `json:"mtr,omitempty"`
+	PMTU *PMTUDetails `json:"pmtu,omitempty"`
 }
 
 // DNSDetails holds detailed DNS resolution and poisoning-comparison evidence.
@@ -197,6 +245,81 @@ type HTTPDetails struct {
 	CertIssuer     string            `json:"cert_issuer,omitempty"`
 }
 
+// UDPDetails captures L4 UDP burst loss, RTT quantiles, RFC 3550 jitter, and packet reordering.
+type UDPDetails struct {
+	RemoteAddr      string  `json:"remote_addr,omitempty"`
+	Mode            string  `json:"mode"` // "echo" or "custom"
+	Sent            int     `json:"sent"`
+	Received        int     `json:"received"`
+	LossPercent     float64 `json:"loss_percent"`
+	MinMS           float64 `json:"min_ms,omitempty"`
+	AvgMS           float64 `json:"avg_ms,omitempty"`
+	MaxMS           float64 `json:"max_ms,omitempty"`
+	P95MS           float64 `json:"p95_ms,omitempty"`
+	JitterMS        float64 `json:"jitter_ms,omitempty"`
+	OutOfOrderCount int     `json:"out_of_order_count,omitempty"`
+}
+
+// QUICDetails captures QUIC / HTTP3 handshake, protocol negotiation, and response details.
+type QUICDetails struct {
+	URL             string            `json:"url,omitempty"`
+	RemoteAddr      string            `json:"remote_addr,omitempty"`
+	ServerName      string            `json:"server_name"`
+	ALPN            string            `json:"alpn,omitempty"`
+	TLSVersion      string            `json:"tls_version,omitempty"`
+	CertIssuer      string            `json:"cert_issuer,omitempty"`
+	HandshakeMS     float64           `json:"handshake_ms,omitempty"`
+	TTFBMS          float64           `json:"ttfb_ms,omitempty"`
+	HTTP3StatusCode int               `json:"http3_status_code,omitempty"`
+	BytesRead       int64             `json:"bytes_read,omitempty"`
+	SafeHeaders     map[string]string `json:"safe_headers,omitempty"`
+}
+
+// MTRDetails captures hop-by-hop route tracing with GeoIP/ASN annotations.
+type MTRDetails struct {
+	RemoteIP           string   `json:"remote_ip"`
+	ProbeMode          string   `json:"probe_mode"` // "icmp", "icmp-unpriv", "tcp-fallback"
+	CapabilityDegraded bool     `json:"capability_degraded,omitempty"`
+	ReachedTarget      bool     `json:"reached_target"`
+	Hops               []MTRHop `json:"hops,omitempty"`
+}
+
+// MTRHop represents aggregated telemetry for a single TTL hop.
+type MTRHop struct {
+	TTL         int     `json:"ttl"`
+	IP          string  `json:"ip,omitempty"`
+	ASN         uint    `json:"asn,omitempty"`
+	ISP         string  `json:"isp,omitempty"`
+	Country     string  `json:"country,omitempty"`
+	City        string  `json:"city,omitempty"`
+	ASNChanged  bool    `json:"asn_changed,omitempty"`
+	Sent        int     `json:"sent"`
+	Received    int     `json:"received"`
+	LossPercent float64 `json:"loss_percent"`
+	MinMS       float64 `json:"min_ms,omitempty"`
+	AvgMS       float64 `json:"avg_ms,omitempty"`
+	MaxMS       float64 `json:"max_ms,omitempty"`
+}
+
+// PMTUDetails captures binary-search Path MTU discovery results.
+type PMTUDetails struct {
+	RemoteAddr         string     `json:"remote_addr,omitempty"`
+	MinMTU             int        `json:"min_mtu"`
+	MaxMTU             int        `json:"max_mtu"`
+	DiscoveredMTU      int        `json:"discovered_mtu"`
+	HeaderOverhead     int        `json:"header_overhead"`
+	Method             string     `json:"method"` // "udp-df", "udp-echo"
+	CapabilityDegraded bool       `json:"capability_degraded,omitempty"`
+	Steps              []PMTUStep `json:"steps,omitempty"`
+}
+
+// PMTUStep logs one probe size attempt during PMTU binary search.
+type PMTUStep struct {
+	MTU     int    `json:"mtu"`
+	Passed  bool   `json:"passed"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 // VerdictCode represents a high-level root-cause diagnosis code.
 type VerdictCode string
 
@@ -209,9 +332,13 @@ const (
 	VerdictTLSDPISNIRST           VerdictCode = "TLS_DPI_SNI_RST"
 	VerdictTLSDPIThrottle16KB     VerdictCode = "TLS_DPI_THROTTLE_16KB"
 	VerdictTLSCertMITMOrInvalid   VerdictCode = "TLS_CERT_MITM_OR_INVALID"
-	VerdictL7WAFOrGeoBlock        VerdictCode = "L7_WAF_OR_GEO_BLOCK"
-	VerdictL7OriginError          VerdictCode = "L7_ORIGIN_ERROR"
-	VerdictUnknownFailure         VerdictCode = "UNKNOWN_NETWORK_FAILURE"
+	VerdictL7WAFOrGeoBlock          VerdictCode = "L7_WAF_OR_GEO_BLOCK"
+	VerdictL7OriginError            VerdictCode = "L7_ORIGIN_ERROR"
+	VerdictUDPBlockedOrThrottled    VerdictCode = "UDP_BLOCKED_OR_THROTTLED"
+	VerdictQUICBlockedOrFailed      VerdictCode = "QUIC_BLOCKED_OR_FAILED"
+	VerdictPathMTUBlackhole         VerdictCode = "PATH_MTU_BLACKHOLE"
+	VerdictPeeringCongestionDetour  VerdictCode = "PEERING_CONGESTION_OR_DETOUR"
+	VerdictUnknownFailure           VerdictCode = "UNKNOWN_NETWORK_FAILURE"
 )
 
 // Severity indicates the operational impact of a Verdict.
@@ -263,6 +390,16 @@ type DiagTarget struct {
 	ExpectedStatuses   []int    `json:"expected_statuses,omitempty" yaml:"expected_statuses,omitempty"`
 	CheckDualStack     bool     `json:"check_dual_stack,omitempty" yaml:"check_dual_stack,omitempty"`
 	Check16KBStall     bool     `json:"check_16kb_stall,omitempty" yaml:"check_16kb_stall,omitempty"`
+	CheckUDP           bool     `json:"check_udp,omitempty" yaml:"check_udp,omitempty"`
+	UDPPort            int      `json:"udp_port,omitempty" yaml:"udp_port,omitempty"`
+	UDPPayloadHex      string   `json:"udp_payload_hex,omitempty" yaml:"udp_payload_hex,omitempty"`
+	UDPExpectPrefixHex string   `json:"udp_expect_prefix_hex,omitempty" yaml:"udp_expect_prefix_hex,omitempty"`
+	CheckQUIC          bool     `json:"check_quic,omitempty" yaml:"check_quic,omitempty"`
+	QUICPort           int      `json:"quic_port,omitempty" yaml:"quic_port,omitempty"`
+	CheckMTR           bool     `json:"check_mtr,omitempty" yaml:"check_mtr,omitempty"`
+	CheckPMTU          bool     `json:"check_pmtu,omitempty" yaml:"check_pmtu,omitempty"`
+	PMTUPort           int      `json:"pmtu_port,omitempty" yaml:"pmtu_port,omitempty"`
+	PMTUExpectReply    bool     `json:"pmtu_expect_reply,omitempty" yaml:"pmtu_expect_reply,omitempty"`
 	InsecureSkipVerify bool     `json:"insecure_skip_verify,omitempty" yaml:"insecure_skip_verify,omitempty"`
 	Tags               []string `json:"tags,omitempty" yaml:"tags,omitempty"`
 }
@@ -284,6 +421,10 @@ type TargetDiagResult struct {
 	TCPv6    *ProbeResult   `json:"tcp_v6,omitempty"`
 	TLS      *ProbeResult   `json:"tls,omitempty"`
 	HTTP     *ProbeResult   `json:"http,omitempty"`
+	UDP      *ProbeResult   `json:"udp,omitempty"`
+	QUIC     *ProbeResult   `json:"quic,omitempty"`
+	MTR      *ProbeResult   `json:"mtr,omitempty"`
+	PMTU     *ProbeResult   `json:"pmtu,omitempty"`
 	Verdicts []Verdict      `json:"verdicts"`
 	Healthy  bool           `json:"healthy"`
 }

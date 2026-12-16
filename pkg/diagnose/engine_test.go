@@ -150,6 +150,152 @@ func TestAnalyze_Healthy(t *testing.T) {
 	assertHasVerdict(t, verdicts, model.VerdictHealthy, 1.0)
 }
 
+func TestAnalyze_EUPathMTUBlackhole(t *testing.T) {
+	input := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "eu-dslite", Host: "eu-login.game.example", Port: 443},
+		DNS:    &model.ProbeResult{Protocol: "dns", Success: true, DNS: &model.DNSDetails{QueryHost: "eu-login.game.example", LocalIPs: []string{"203.0.113.10"}}},
+		TCPv4:  &model.ProbeResult{Protocol: "tcp", Success: true, ResolvedIP: "203.0.113.10", DurationMS: 18.0},
+		TLS:    &model.ProbeResult{Protocol: "tls", Success: false, ErrorCode: model.ErrTLSHandshakeTimeout, TLS: &model.TLSDetails{ServerName: "eu-login.game.example", TCPConnectMS: 18.0}},
+		PMTU: &model.ProbeResult{
+			Protocol:  "pmtu",
+			Success:   false,
+			ErrorCode: model.ErrPMTUReduced,
+			PMTU: &model.PMTUDetails{
+				MinMTU:        1280,
+				MaxMTU:        1500,
+				DiscoveredMTU: 1380,
+				Method:        "udp-echo",
+			},
+		},
+	}
+
+	verdicts, healthy := diagnose.Analyze(input)
+	if healthy {
+		t.Fatalf("expected unhealthy verdict")
+	}
+	assertHasVerdict(t, verdicts, model.VerdictPathMTUBlackhole, 0.90)
+}
+
+func TestAnalyze_UDPBlockedWhileTCPOK(t *testing.T) {
+	input := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "ru-battle-udp", Host: "battle.game.example", Port: 9000},
+		TCPv4:  &model.ProbeResult{Protocol: "tcp", Success: true, ResolvedIP: "198.51.100.5", DurationMS: 25.0},
+		UDP: &model.ProbeResult{
+			Protocol:  "udp",
+			Success:   false,
+			ErrorCode: model.ErrUDPHighLoss,
+			UDP: &model.UDPDetails{
+				RemoteAddr:      "198.51.100.5:9000",
+				Mode:            "echo",
+				Sent:            10,
+				Received:        4,
+				LossPercent:     60.0,
+				JitterMS:        34.2,
+				OutOfOrderCount: 2,
+			},
+		},
+	}
+
+	verdicts, healthy := diagnose.Analyze(input)
+	if healthy {
+		t.Fatalf("expected unhealthy verdict")
+	}
+	assertHasVerdict(t, verdicts, model.VerdictUDPBlockedOrThrottled, 0.90)
+}
+
+func TestAnalyze_QUICBlockedWhileHTTP2OK(t *testing.T) {
+	input := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "ru-h3", Host: "api.game.example", Port: 443},
+		TCPv4:  &model.ProbeResult{Protocol: "tcp", Success: true, ResolvedIP: "198.51.100.8"},
+		HTTP:   &model.ProbeResult{Protocol: "http", Success: true, HTTP: &model.HTTPDetails{StatusCode: 200}},
+		QUIC: &model.ProbeResult{
+			Protocol:     "quic",
+			Success:      false,
+			ErrorCode:    model.ErrUDPTimeout,
+			ErrorMessage: "timeout: no recent network activity",
+			QUIC:         &model.QUICDetails{RemoteAddr: "198.51.100.8:443", ServerName: "api.game.example"},
+		},
+	}
+
+	verdicts, healthy := diagnose.Analyze(input)
+	if !healthy {
+		t.Fatalf("expected warning-only (healthy=true) when HTTP/TCP works and only QUIC is blocked")
+	}
+	assertHasVerdict(t, verdicts, model.VerdictQUICBlockedOrFailed, 0.90)
+}
+
+func TestAnalyze_MTRSustainedLossAndDetour(t *testing.T) {
+	// EU DTAG peaking congestion: loss starts at hop 2 and persists to destination.
+	inputLoss := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "eu-dtag", Host: "fra.game.example", Port: 443},
+		MTR: &model.ProbeResult{
+			Protocol: "mtr",
+			Success:  true,
+			MTR: &model.MTRDetails{
+				RemoteIP:      "203.0.113.50",
+				ReachedTarget: true,
+				Hops: []model.MTRHop{
+					{TTL: 1, IP: "192.0.2.1", ASN: 3320, ISP: "DTAG", Country: "DE", LossPercent: 0, AvgMS: 8},
+					{TTL: 2, IP: "192.0.2.2", ASN: 3320, ISP: "DTAG", Country: "DE", LossPercent: 12.0, AvgMS: 42},
+					{TTL: 3, IP: "203.0.113.50", ASN: 13335, ISP: "Cloudflare", Country: "DE", ASNChanged: true, LossPercent: 12.0, AvgMS: 45},
+				},
+			},
+		},
+	}
+	verdicts, healthy := diagnose.Analyze(inputLoss)
+	if healthy {
+		t.Fatalf("expected critical verdict on >=10%% sustained destination loss")
+	}
+	assertHasVerdict(t, verdicts, model.VerdictPeeringCongestionDetour, 0.85)
+
+	// SEA -> US -> SG cross-continent detour.
+	inputDetour := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "sea-detour", Host: "sg.game.example", Port: 443},
+		MTR: &model.ProbeResult{
+			Protocol: "mtr",
+			Success:  true,
+			MTR: &model.MTRDetails{
+				RemoteIP:      "203.0.113.60",
+				ReachedTarget: true,
+				Hops: []model.MTRHop{
+					{TTL: 1, IP: "192.0.2.10", ASN: 7713, ISP: "Telkom", Country: "ID", LossPercent: 0, AvgMS: 12},
+					{TTL: 2, IP: "192.0.2.20", ASN: 174, ISP: "Cogent", Country: "US", ASNChanged: true, LossPercent: 0, AvgMS: 185},
+					{TTL: 3, IP: "203.0.113.60", ASN: 13335, ISP: "Cloudflare", Country: "SG", ASNChanged: true, LossPercent: 0, AvgMS: 215},
+				},
+			},
+		},
+	}
+	detourVerdicts, _ := diagnose.Analyze(inputDetour)
+	assertHasVerdict(t, detourVerdicts, model.VerdictPeeringCongestionDetour, 0.80)
+}
+
+func TestAnalyze_MTRIntermediateICMPRateLimitNoFalsePositive(t *testing.T) {
+	// Golden Rule: Hop 2 shows 60% loss due to router ICMP CoPP rate-limiting,
+	// while destination hop 3 has 0% loss -> MUST be HEALTHY!
+	input := &model.TargetDiagResult{
+		Target: model.DiagTarget{Name: "copp-safe", Host: "ok.game.example", Port: 443},
+		MTR: &model.ProbeResult{
+			Protocol: "mtr",
+			Success:  true,
+			MTR: &model.MTRDetails{
+				RemoteIP:      "203.0.113.70",
+				ReachedTarget: true,
+				Hops: []model.MTRHop{
+					{TTL: 1, IP: "192.0.2.1", ASN: 3320, Country: "DE", LossPercent: 0, AvgMS: 5},
+					{TTL: 2, IP: "192.0.2.2", ASN: 3356, Country: "DE", ASNChanged: true, LossPercent: 60.0, AvgMS: 12},
+					{TTL: 3, IP: "203.0.113.70", ASN: 13335, Country: "DE", ASNChanged: true, LossPercent: 0, AvgMS: 15},
+				},
+			},
+		},
+	}
+
+	verdicts, healthy := diagnose.Analyze(input)
+	if !healthy {
+		t.Fatalf("expected HEALTHY (no false positive on intermediate ICMP rate-limit), got %+v", verdicts)
+	}
+	assertHasVerdict(t, verdicts, model.VerdictHealthy, 1.0)
+}
+
 func assertHasVerdict(t *testing.T, verdicts []model.Verdict, want model.VerdictCode, minConf float64) {
 	t.Helper()
 	for _, v := range verdicts {

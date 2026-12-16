@@ -1,0 +1,28 @@
+schema_version: v1
+name: sea-eu-deep-routing
+description: Deep SEA/EU game-ops diagnostic profile (dual-stack, UDP game gateway, QUIC/HTTP3, Path MTU blackhole, and MTR ASN trace)
+region: SEA-EU
+timeout: 8s
+
+dns:
+  control_doh_url: https://cloudflare-dns.com/dns-query
+
+targets:
+  - name: eu-frankfurt-login
+    host: eu-login.example.com
+    port: 443
+    url: https://eu-login.example.com/health
+    check_dual_stack: true
+    check_quic: true
+    check_pmtu: true
+    check_mtr: true
+    tags: [eu, dtag, dslite]
+
+  - name: sea-singapore-gateway
+    host: sg-battle.example.com
+    port: 443
+    url: https://sg-battle.example.com/status
+    check_udp: true
+    udp_port: 9000
+    check_mtr: true
+    tags: [sea, udp, routing]
