@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
@@ -106,15 +107,20 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 		HTTP:      details,
 	}
 
-	// Stage timestamps captured via httptrace.
+	// Stage timestamps and dial metadata captured across DialContext and httptrace.
 	var (
-		dnsStart, dnsDone   time.Time
+		mu                 sync.Mutex
+		dnsStart, dnsDone  time.Time
 		connStart, connDone time.Time
-		tlsStart, tlsDone   time.Time
+		tlsStart, tlsDone  time.Time
 		wroteReq, firstByte time.Time
-		dialedIP            string
-		dialedVer           model.IPVersion
-		tlsHandshakeFailed  bool
+		dialedIP           string
+		dialedVer          model.IPVersion
+		remoteAddr         string
+		tcpConnected       bool
+		tlsHandshakeFailed bool
+		tlsVersion         string
+		certIssuer         string
 	)
 
 	dialer := &net.Dialer{
@@ -138,21 +144,45 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 			if splitErr != nil {
 				return nil, splitErr
 			}
+
+			needsDNS := req.ResolveIP == "" && net.ParseIP(host) == nil
+			d0 := time.Now()
 			ipStr, ipVer, resErr := probe.ResolveOneIP(dctx, host, req.ResolveIP, req.IPVersion)
+			d1 := time.Now()
+			if needsDNS {
+				mu.Lock()
+				dnsStart = d0
+				dnsDone = d1
+				mu.Unlock()
+			}
 			if resErr != nil {
 				return nil, resErr
 			}
+
+			mu.Lock()
 			dialedIP = ipStr
 			dialedVer = ipVer
+			mu.Unlock()
+
 			dialNet := "tcp4"
 			if ipVer == model.IPVersion6 {
 				dialNet = "tcp6"
 			}
+
+			c0 := time.Now()
 			conn, dialErr := dialer.DialContext(dctx, dialNet, net.JoinHostPort(ipStr, portStr))
+			c1 := time.Now()
+			mu.Lock()
+			connStart = c0
+			connDone = c1
+			if dialErr == nil {
+				tcpConnected = true
+				remoteAddr = conn.RemoteAddr().String()
+			}
+			mu.Unlock()
 			if dialErr != nil {
 				return nil, dialErr
 			}
-			details.RemoteAddr = conn.RemoteAddr().String()
 			return conn, nil
 		},
 	}
@@ -168,37 +198,40 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	}
 
 	trace := &httptrace.ClientTrace{
-		DNSStart: func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
-		DNSDone:  func(httptrace.DNSDoneInfo) { dnsDone = time.Now() },
-		ConnectStart: func(_, _ string) {
-			connStart = time.Now()
+		TLSHandshakeStart: func() {
+			mu.Lock()
+			tlsStart = time.Now()
+			mu.Unlock()
 		},
-		ConnectDone: func(_, _ string, _ error) {
-			connDone = time.Now()
-		},
-		TLSHandshakeStart: func() { tlsStart = time.Now() },
 		TLSHandshakeDone: func(cs tls.ConnectionState, err error) {
-			tlsDone = time.Now()
+			now := time.Now()
+			mu.Lock()
+			defer mu.Unlock()
+			tlsDone = now
 			if err != nil {
 				tlsHandshakeFailed = true
 				return
 			}
 			if cs.Version != 0 {
-				details.TLSVersion = probe.FormatTLSVersion(cs.Version)
+				tlsVersion = probe.FormatTLSVersion(cs.Version)
 			}
 			if len(cs.PeerCertificates) > 0 {
 				issuer := cs.PeerCertificates[0].Issuer.CommonName
 				if issuer == "" {
 					issuer = cs.PeerCertificates[0].Issuer.String()
 				}
-				details.CertIssuer = issuer
+				certIssuer = issuer
 			}
 		},
 		WroteRequest: func(httptrace.WroteRequestInfo) {
+			mu.Lock()
 			wroteReq = time.Now()
+			mu.Unlock()
 		},
 		GotFirstResponseByte: func() {
+			mu.Lock()
 			firstByte = time.Now()
+			mu.Unlock()
 		},
 	}
 
@@ -212,17 +245,26 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 	}
 
 	httpResp, err := client.Do(httpReq)
+
+	mu.Lock()
 	fillTraceTimings(details, dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, wroteReq, firstByte)
+	details.RemoteAddr = remoteAddr
+	details.TLSVersion = tlsVersion
+	details.CertIssuer = certIssuer
 	if dialedIP != "" {
 		res.ResolvedIP = dialedIP
 		res.IPVersion = dialedVer
 	}
+	snapTCPConnected := tcpConnected
+	snapTLSFailed := tlsHandshakeFailed
+	snapWroteReq := !wroteReq.IsZero()
+	mu.Unlock()
 
 	if err != nil {
 		res.DurationMS = probe.DurationMS(time.Since(start))
 		details.TotalMS = res.DurationMS
 		res.Success = false
-		res.ErrorCode = classifyHTTPDoError(err, !connDone.IsZero(), tlsHandshakeFailed, !wroteReq.IsZero())
+		res.ErrorCode = classifyHTTPDoError(err, snapTCPConnected, snapTLSFailed, snapWroteReq)
 		res.ErrorMessage = err.Error()
 		return res, nil
 	}

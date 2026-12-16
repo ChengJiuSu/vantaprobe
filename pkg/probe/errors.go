@@ -48,7 +48,7 @@ func ClassifyTLSError(err error) model.ErrorCode {
 		return model.ErrNone
 	}
 	if isTimeoutErr(err) {
-		return model.ErrTLSHandshakeTimout
+		return model.ErrTLSHandshakeTimeout
 	}
 	if isConnResetErr(err) {
 		return model.ErrTLSHandshakeRST

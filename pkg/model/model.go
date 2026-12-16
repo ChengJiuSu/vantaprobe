@@ -22,7 +22,7 @@ const (
 	ErrTCPFailed          ErrorCode = "TCP_FAILED"
 	ErrTLSHandshakeRST    ErrorCode = "TLS_HANDSHAKE_RST"
 	ErrTLSHandshakeEOF    ErrorCode = "TLS_HANDSHAKE_EOF"
-	ErrTLSHandshakeTimout ErrorCode = "TLS_HANDSHAKE_TIMEOUT"
+	ErrTLSHandshakeTimeout ErrorCode = "TLS_HANDSHAKE_TIMEOUT"
 	ErrTLSCertInvalid     ErrorCode = "TLS_CERT_INVALID"
 	ErrTLSFailed          ErrorCode = "TLS_FAILED"
 	ErrHTTPTTFBTimeout    ErrorCode = "HTTP_TTFB_TIMEOUT"

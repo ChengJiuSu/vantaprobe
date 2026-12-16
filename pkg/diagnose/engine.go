@@ -108,7 +108,7 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 		td := res.TLS.TLS
 		tcpOK := (res.TCPv4 != nil && res.TCPv4.Success) || (td.TCPConnectMS > 0 && !isTCPDialCode(res.TLS.ErrorCode))
 
-		if tcpOK && (res.TLS.ErrorCode == model.ErrTLSHandshakeRST || res.TLS.ErrorCode == model.ErrTLSHandshakeEOF || res.TLS.ErrorCode == model.ErrTLSHandshakeTimout) {
+		if tcpOK && (res.TLS.ErrorCode == model.ErrTLSHandshakeRST || res.TLS.ErrorCode == model.ErrTLSHandshakeEOF || res.TLS.ErrorCode == model.ErrTLSHandshakeTimeout) {
 			ev := []string{
 				fmt.Sprintf("TCP connected to %s in %.2fms", td.RemoteAddr, td.TCPConnectMS),
 				fmt.Sprintf("TLS ClientHello for SNI=%q failed with %s: %s", td.ServerName, res.TLS.ErrorCode, res.TLS.ErrorMessage),
