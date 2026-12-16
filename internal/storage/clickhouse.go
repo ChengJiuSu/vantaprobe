@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,6 +47,9 @@ func (c *ClickHouseProbeStore) migrate(ctx context.Context) error {
 		asn UInt32,
 		isp String,
 		target String,
+		target_host String,
+		target_port UInt16,
+		target_path String,
 		protocol LowCardinality(String),
 		success UInt8,
 		error_code LowCardinality(String),
@@ -53,9 +57,72 @@ func (c *ClickHouseProbeStore) migrate(ctx context.Context) error {
 		result_json String,
 		created_at Int64
 	) ENGINE = MergeTree()
-	ORDER BY (target, region, asn, created_at)`
-	_, err := c.execQuery(ctx, ddl, nil)
-	return err
+	ORDER BY (protocol, target_host, target_port, target_path, region, asn, created_at)`
+	if _, err := c.execQuery(ctx, ddl, nil); err != nil {
+		return err
+	}
+
+	// Idempotent column upgrades for pre-v0.4.1 ClickHouse tables.
+	alterStmts := []string{
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_host String DEFAULT ''`,
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_port UInt16 DEFAULT 0`,
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_path String DEFAULT '/'`,
+	}
+	for _, stmt := range alterStmts {
+		if _, err := c.execQuery(ctx, stmt, nil); err != nil {
+			return fmt.Errorf("clickhouse alter: %w", err)
+		}
+	}
+
+	// Backfill legacy rows where target_host is still empty (skip mutation if no legacy rows exist).
+	if hasLegacy, err := c.hasLegacyEmptyTargetHost(ctx); err == nil && hasLegacy {
+		backfill := `ALTER TABLE probe_runs UPDATE
+			protocol = lower(protocol),
+			region = upper(region),
+			country = upper(country),
+			target_host = trim(BOTH '[]' FROM lower(trim(TRAILING '.' FROM if(
+				position(target, '://') > 0,
+				domain(target),
+				if(countSubstrings(target, ':') > 1 AND NOT startsWith(target, '['), target, domain(concat('http://', target)))
+			)))),
+			target_port = if(
+				position(target, '://') > 0,
+				if(port(target) > 0, port(target), if(startsWith(lower(target), 'http://'), 80, 443)),
+				if(countSubstrings(target, ':') > 1 AND NOT startsWith(target, '['),
+					if(lower(protocol) = 'udp', 9000, if(lower(protocol) = 'pmtu', 33434, 443)),
+					if(port(concat('http://', target)) > 0, port(concat('http://', target)), if(lower(protocol) = 'udp', 9000, if(lower(protocol) = 'pmtu', 33434, 443)))
+				)
+			),
+			target_path = if(position(target, '://') > 0 AND path(target) != '', path(target), '/')
+		WHERE target_host = '' SETTINGS mutations_sync = 1`
+		if _, err := c.execQuery(ctx, backfill, nil); err != nil {
+			return fmt.Errorf("clickhouse backfill: %w", err)
+		}
+	}
+	return nil
+}
+
+func (c *ClickHouseProbeStore) hasLegacyEmptyTargetHost(ctx context.Context) (bool, error) {
+	raw, err := c.execQuery(ctx, "SELECT count() AS cnt FROM probe_runs WHERE target_host = '' FORMAT JSON", nil)
+	if err != nil {
+		return false, err
+	}
+	var resp struct {
+		Data []struct {
+			Cnt any `json:"cnt"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Data) == 0 {
+		return false, err
+	}
+	switch v := resp.Data[0].Cnt.(type) {
+	case float64:
+		return v > 0, nil
+	case string:
+		return v != "" && v != "0", nil
+	default:
+		return false, nil
+	}
 }
 
 type chProbeRow struct {
@@ -66,6 +133,9 @@ type chProbeRow struct {
 	ASN        uint    `json:"asn"`
 	ISP        string  `json:"isp"`
 	Target     string  `json:"target"`
+	TargetHost string  `json:"target_host"`
+	TargetPort int     `json:"target_port"`
+	TargetPath string  `json:"target_path"`
 	Protocol   string  `json:"protocol"`
 	Success    uint8   `json:"success"`
 	ErrorCode  string  `json:"error_code"`
@@ -79,6 +149,7 @@ func (c *ClickHouseProbeStore) SaveProbeRun(ctx context.Context, rec ProbeRunRec
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	fillCanonicalTarget(&rec)
 	var succ uint8
 	if rec.Success {
 		succ = 1
@@ -91,6 +162,9 @@ func (c *ClickHouseProbeStore) SaveProbeRun(ctx context.Context, rec ProbeRunRec
 		ASN:        rec.ASN,
 		ISP:        rec.ISP,
 		Target:     rec.Target,
+		TargetHost: rec.TargetHost,
+		TargetPort: rec.TargetPort,
+		TargetPath: rec.TargetPath,
 		Protocol:   rec.Protocol,
 		Success:    succ,
 		ErrorCode:  rec.ErrorCode,
@@ -109,21 +183,40 @@ func (c *ClickHouseProbeStore) SaveProbeRun(ctx context.Context, rec ProbeRunRec
 // ListProbeRuns queries recent probe runs from ClickHouse using FORMAT JSON.
 func (c *ClickHouseProbeStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) ([]ProbeRunRecord, error) {
 	var clauses []string
-	if filter.Target != "" {
-		esc := escapeCHString(strings.ToLower(strings.TrimSpace(filter.Target)))
-		clauses = append(clauses, fmt.Sprintf(
-			"(lower(target) = '%s' OR startsWith(lower(target), '%s:') OR startsWith(lower(target), 'http://%s/') OR startsWith(lower(target), 'https://%s/') OR startsWith(lower(target), 'http://%s:') OR startsWith(lower(target), 'https://%s:') OR lower(target) = 'http://%s' OR lower(target) = 'https://%s' OR startsWith(lower(target), '[%s]'))",
-			esc, esc, esc, esc, esc, esc, esc, esc, esc,
-		))
+	targetHost := NormalizeHost(filter.TargetHost)
+	targetPort := filter.TargetPort
+	targetPath := filter.TargetPath
+	matchPath := filter.MatchPath
+	if targetHost == "" && filter.Target != "" {
+		h, p, pa := ParseCanonicalTarget(filter.Target, filter.Protocol)
+		targetHost = h
+		if strings.Contains(filter.Target, "://") {
+			if targetPort == 0 {
+				targetPort = p
+			}
+			targetPath = pa
+			matchPath = true
+		} else if _, _, splitErr := net.SplitHostPort(filter.Target); splitErr == nil && targetPort == 0 {
+			targetPort = p
+		}
+	}
+	if targetHost != "" {
+		clauses = append(clauses, fmt.Sprintf("target_host = '%s'", escapeCHString(targetHost)))
+	}
+	if targetPort > 0 {
+		clauses = append(clauses, fmt.Sprintf("target_port = %d", targetPort))
+	}
+	if matchPath {
+		clauses = append(clauses, fmt.Sprintf("target_path = '%s'", escapeCHString(NormalizePath(targetPath))))
 	}
 	if filter.Protocol != "" {
-		clauses = append(clauses, fmt.Sprintf("protocol = '%s'", escapeCHString(filter.Protocol)))
+		clauses = append(clauses, fmt.Sprintf("protocol = '%s'", escapeCHString(strings.ToLower(strings.TrimSpace(filter.Protocol)))))
 	}
 	if filter.Region != "" {
-		clauses = append(clauses, fmt.Sprintf("upper(region) = upper('%s')", escapeCHString(filter.Region)))
+		clauses = append(clauses, fmt.Sprintf("region = '%s'", escapeCHString(strings.ToUpper(strings.TrimSpace(filter.Region)))))
 	}
 	if filter.Country != "" {
-		clauses = append(clauses, fmt.Sprintf("upper(country) = upper('%s')", escapeCHString(filter.Country)))
+		clauses = append(clauses, fmt.Sprintf("country = '%s'", escapeCHString(strings.ToUpper(strings.TrimSpace(filter.Country)))))
 	}
 	if filter.ASN > 0 {
 		clauses = append(clauses, fmt.Sprintf("asn = %d", filter.ASN))
@@ -132,7 +225,7 @@ func (c *ClickHouseProbeStore) ListProbeRuns(ctx context.Context, filter ProbeRu
 		clauses = append(clauses, fmt.Sprintf("created_at >= %d", filter.Since.UTC().UnixNano()))
 	}
 
-	q := "SELECT task_id, agent_id, region, country, asn, isp, target, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs"
+	q := "SELECT task_id, agent_id, region, country, asn, isp, target, target_host, target_port, target_path, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs"
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -164,6 +257,9 @@ func (c *ClickHouseProbeStore) ListProbeRuns(ctx context.Context, filter ProbeRu
 			ASN:        r.ASN,
 			ISP:        r.ISP,
 			Target:     r.Target,
+			TargetHost: r.TargetHost,
+			TargetPort: r.TargetPort,
+			TargetPath: r.TargetPath,
 			Protocol:   r.Protocol,
 			Success:    r.Success == 1,
 			ErrorCode:  r.ErrorCode,

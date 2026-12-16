@@ -22,6 +22,14 @@ func TestWebDashboardAndSummaryAPI(t *testing.T) {
 	}
 	defer store.Close()
 
+	_ = store.SaveProbeRun(context.Background(), storage.ProbeRunRecord{
+		TaskID: "ok-http", AgentID: "pop-ru-1", Region: "RU", Country: "RU", ASN: 12389,
+		Target: "https://login.game.test/health", Protocol: "http", Success: true, CreatedAt: time.Now().UTC(),
+	})
+	_ = store.SaveProbeRun(context.Background(), storage.ProbeRunRecord{
+		TaskID: "unv-pmtu", AgentID: "pop-ru-1", Region: "RU", Country: "RU", ASN: 12389,
+		Target: "login.game.test:33434", Protocol: "pmtu", Success: false, ErrorCode: "PMTU_UNVERIFIABLE", CreatedAt: time.Now().UTC(),
+	})
 	_ = store.SaveDiagReport(context.Background(), storage.DiagReportRecord{
 		ReportID:      "VP-20261216-WEB1",
 		ProfileName:   "ru-dpi-check",
@@ -58,8 +66,10 @@ func TestWebDashboardAndSummaryAPI(t *testing.T) {
 	}
 	defer sResp.Body.Close()
 	var summary struct {
-		CriticalReports int `json:"critical_reports"`
-		ASNIncidents    []struct {
+		RecentProbeTotal       int     `json:"recent_probe_total"`
+		RecentProbeSuccessRate float64 `json:"recent_probe_success_rate"`
+		CriticalReports        int     `json:"critical_reports"`
+		ASNIncidents           []struct {
 			Country     string `json:"country"`
 			ASN         uint   `json:"asn"`
 			VerdictCode string `json:"verdict_code"`
@@ -68,6 +78,10 @@ func TestWebDashboardAndSummaryAPI(t *testing.T) {
 	}
 	if err := json.NewDecoder(sResp.Body).Decode(&summary); err != nil {
 		t.Fatalf("decode summary: %v", err)
+	}
+	if summary.RecentProbeTotal != 1 || summary.RecentProbeSuccessRate != 100.0 {
+		t.Fatalf("expected PMTU_UNVERIFIABLE excluded from summary probe KPI (1 total, 100%%), got total=%d rate=%.1f",
+			summary.RecentProbeTotal, summary.RecentProbeSuccessRate)
 	}
 	if summary.CriticalReports != 1 || len(summary.ASNIncidents) != 1 || summary.ASNIncidents[0].ASN != 12389 {
 		t.Fatalf("unexpected summary payload: %+v", summary)

@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +34,7 @@ type BaselineDiff struct {
 }
 
 // TargetBaselineDiff compares one diagnosed target against same-ASN and global/regional PoP baselines
-// strictly within the matching failing protocol.
+// strictly within the matching failing protocol and canonical endpoint.
 type TargetBaselineDiff struct {
 	Target             string  `json:"target"`
 	Host               string  `json:"host"`
@@ -50,8 +48,7 @@ type TargetBaselineDiff struct {
 }
 
 // ComputeBaselineDiff compares a player's DiagReport against recent PoP probe runs stored in Store.
-// Baseline runs are strictly isolated by protocol so passing lower-layer probes (e.g. TCP) never mask
-// failing higher-layer probes (e.g. HTTP/TLS/UDP/QUIC).
+// Baseline runs are strictly isolated in SQL before LIMIT by canonical host, port, protocol, and HTTP path.
 func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model.DiagReport, country string, asn uint, window time.Duration) (*BaselineDiff, error) {
 	diff := &BaselineDiff{
 		Window:  window.String(),
@@ -96,29 +93,64 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 			protos = []string{""}
 		}
 
-		// Evaluate each failing protocol independently and select the highest-severity assessment.
+		// Evaluate each failing protocol independently using dedicated same-ASN/same-country AND global queries
+		// so high traffic from other regions never truncates the impacted ASN's baseline samples.
 		var chosen *TargetBaselineDiff
 		for _, proto := range protos {
-			rawRuns, err := store.ListProbeRuns(ctx, storage.ProbeRunFilter{
-				Target:   r.Target.Host,
-				Protocol: proto,
-				Since:    since,
-				Limit:    500,
-			})
+			wantHost, wantPort, wantPath, matchPath := canonicalDiagTarget(r.Target, proto)
+			baseFilter := storage.ProbeRunFilter{
+				TargetHost: wantHost,
+				Protocol:   proto,
+				Since:      since,
+				Limit:      200,
+			}
+			if isPortScopedProto(proto) && wantPort > 0 {
+				baseFilter.TargetPort = wantPort
+			}
+			if matchPath {
+				baseFilter.TargetPath = wantPath
+				baseFilter.MatchPath = true
+			}
+
+			// 1. Dedicated same-ASN (or same-country) query prevents global traffic from evicting local ASN samples.
+			var sameASNRuns []storage.ProbeRunRecord
+			if asn > 0 || country != "" {
+				localFilter := baseFilter
+				if asn > 0 {
+					localFilter.ASN = asn
+				} else {
+					localFilter.Country = country
+				}
+				localRaw, err := store.ListProbeRuns(ctx, localFilter)
+				if err != nil {
+					return nil, err
+				}
+				sameASNRuns = filterEligibleBaselineRuns(localRaw, wantHost, wantPort, wantPath, matchPath, proto)
+			}
+
+			// 2. Global query for cross-region comparison (otherRuns).
+			globalRaw, err := store.ListProbeRuns(ctx, baseFilter)
 			if err != nil {
 				return nil, err
 			}
+			globalRuns := filterEligibleBaselineRuns(globalRaw, wantHost, wantPort, wantPath, matchPath, proto)
 
-			// Enforce strict canonical host, port, protocol, and HTTP path equality so other domains,
-			// ports, or endpoints can never contaminate this target's baseline.
-			allRuns := make([]storage.ProbeRunRecord, 0, len(rawRuns))
-			for _, run := range rawRuns {
-				if matchProbeRunTarget(run, r.Target, proto) {
-					allRuns = append(allRuns, run)
+			// Partition otherRuns cleanly (excluding runs belonging to the player's ASN/country cohort)
+			// and deduplicate combined global sample set.
+			var otherRuns []storage.ProbeRunRecord
+			for _, run := range globalRuns {
+				if isSameCohort(run, country, asn) {
+					continue
 				}
+				otherRuns = append(otherRuns, run)
+			}
+			// If neither ASN nor country was provided, treat globalRuns directly as global baseline.
+			allRuns := mergeUniqueRuns(sameASNRuns, otherRuns)
+			if asn == 0 && country == "" {
+				allRuns = globalRuns
 			}
 
-			cand := evaluateProtocolBaseline(r.Target.Name, r.Target.Host, proto, allRuns, country, asn)
+			cand := evaluateProtocolBaselineSplit(r.Target.Name, r.Target.Host, proto, sameASNRuns, otherRuns, allRuns)
 			if chosen == nil || assessmentRank(cand.Assessment) > assessmentRank(chosen.Assessment) {
 				cp := cand
 				chosen = &cp
@@ -162,27 +194,59 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 	return diff, nil
 }
 
-func evaluateProtocolBaseline(targetName, host, proto string, allRuns []storage.ProbeRunRecord, country string, asn uint) TargetBaselineDiff {
-	td := TargetBaselineDiff{
-		Target:        targetName,
-		Host:          host,
-		Protocol:      proto,
-		PlayerHealthy: false,
-	}
-
-	var sameASNRuns, otherRuns []storage.ProbeRunRecord
-	for _, run := range allRuns {
-		if asn > 0 && run.ASN == asn {
-			sameASNRuns = append(sameASNRuns, run)
-		} else if country != "" && asn == 0 && strings.EqualFold(run.Country, country) {
-			sameASNRuns = append(sameASNRuns, run)
-		} else {
-			otherRuns = append(otherRuns, run)
+func filterEligibleBaselineRuns(raw []storage.ProbeRunRecord, wantHost string, wantPort int, wantPath string, matchPath bool, proto string) []storage.ProbeRunRecord {
+	out := make([]storage.ProbeRunRecord, 0, len(raw))
+	for _, run := range raw {
+		// Never allow unverifiable PMTU probe records to pollute baseline failure statistics.
+		if strings.EqualFold(run.Protocol, "pmtu") && run.ErrorCode == string(model.ErrPMTUUnverifiable) {
+			continue
+		}
+		if matchProbeRunTarget(run, wantHost, wantPort, wantPath, matchPath, proto) {
+			out = append(out, run)
 		}
 	}
+	return out
+}
 
-	td.SameASNSamples = len(sameASNRuns)
-	td.GlobalSamples = len(allRuns)
+func isSameCohort(run storage.ProbeRunRecord, country string, asn uint) bool {
+	if asn > 0 {
+		return run.ASN == asn
+	}
+	if country != "" {
+		return strings.EqualFold(run.Country, country)
+	}
+	return false
+}
+
+func mergeUniqueRuns(a, b []storage.ProbeRunRecord) []storage.ProbeRunRecord {
+	out := make([]storage.ProbeRunRecord, 0, len(a)+len(b))
+	seen := make(map[string]bool, len(a)+len(b))
+	add := func(r storage.ProbeRunRecord) {
+		key := fmt.Sprintf("%d|%s|%s|%d", r.ID, r.TaskID, r.AgentID, r.CreatedAt.UnixNano())
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, r)
+		}
+	}
+	for _, r := range a {
+		add(r)
+	}
+	for _, r := range b {
+		add(r)
+	}
+	return out
+}
+
+func evaluateProtocolBaselineSplit(targetName, host, proto string, sameASNRuns, otherRuns, allRuns []storage.ProbeRunRecord) TargetBaselineDiff {
+	td := TargetBaselineDiff{
+		Target:         targetName,
+		Host:           host,
+		Protocol:       proto,
+		PlayerHealthy:  false,
+		SameASNSamples: len(sameASNRuns),
+		GlobalSamples:  len(allRuns),
+	}
+
 	if len(sameASNRuns) > 0 {
 		td.SameASNSuccessRate = successRate(sameASNRuns)
 	}
@@ -216,11 +280,12 @@ func failingProtocolsForTarget(r model.TargetDiagResult) []string {
 		}
 	}
 
-	// Prefer concrete failed ProbeResults attached to the target.
+	// Prefer concrete critical failed ProbeResults attached to the target.
+	// Explicitly exclude non-critical / unverifiable signals (PMTU_UNVERIFIABLE, IPv6-only warning when IPv4 OK).
 	if r.DNS != nil && (!r.DNS.Success || (r.DNS.DNS != nil && (r.DNS.DNS.Diverged || r.DNS.DNS.HasSinkholeIP))) {
 		add("dns")
 	}
-	if (r.TCPv4 != nil && !r.TCPv4.Success) || (r.TCPv6 != nil && !r.TCPv6.Success) {
+	if (r.TCPv4 != nil && !r.TCPv4.Success) || (r.TCPv4 == nil && r.TCPv6 != nil && !r.TCPv6.Success) {
 		add("tcp")
 	}
 	if r.TLS != nil && !r.TLS.Success {
@@ -233,9 +298,13 @@ func failingProtocolsForTarget(r model.TargetDiagResult) []string {
 		add("udp")
 	}
 	if r.QUIC != nil && !r.QUIC.Success {
-		add("quic")
+		// Only treat QUIC as a critical failing protocol when TCP/HTTP did not succeed.
+		tcpOrHTTPOK := (r.TCPv4 != nil && r.TCPv4.Success) || (r.HTTP != nil && r.HTTP.Success)
+		if !tcpOrHTTPOK {
+			add("quic")
+		}
 	}
-	if r.PMTU != nil && !r.PMTU.Success {
+	if r.PMTU != nil && !r.PMTU.Success && r.PMTU.ErrorCode != model.ErrPMTUUnverifiable && (r.PMTU.PMTU == nil || !r.PMTU.PMTU.Unverifiable) {
 		add("pmtu")
 	}
 	if r.MTR != nil && !r.MTR.Success {
@@ -298,38 +367,36 @@ func successRate(runs []storage.ProbeRunRecord) float64 {
 	return math.Round((float64(ok)/float64(len(runs)))*10000) / 100
 }
 
-func matchProbeRunTarget(run storage.ProbeRunRecord, target model.DiagTarget, proto string) bool {
+func matchProbeRunTarget(run storage.ProbeRunRecord, wantHost string, wantPort int, wantPath string, matchPath bool, proto string) bool {
 	if proto != "" && !strings.EqualFold(run.Protocol, proto) {
 		return false
 	}
-	wantHost, wantPort, wantPath := canonicalDiagTarget(target, proto)
-	runHost, runPort, runPath := canonicalRawTarget(run.Target, proto)
+	runHost, runPort, runPath := run.TargetHost, run.TargetPort, run.TargetPath
+	if runHost == "" {
+		runHost, runPort, runPath = storage.ParseCanonicalTarget(run.Target, run.Protocol)
+	}
 	if wantHost == "" || runHost == "" || wantHost != runHost {
 		return false
 	}
-	// Port-scoped protocols must match exact effective port.
 	if isPortScopedProto(proto) && wantPort > 0 && runPort > 0 && wantPort != runPort {
 		return false
 	}
-	// HTTP endpoints must match exact normalized path when target URL specifies one.
-	if strings.EqualFold(proto, "http") && target.URL != "" {
-		if wantPath != runPath {
-			return false
-		}
+	if matchPath && storage.NormalizePath(runPath) != storage.NormalizePath(wantPath) {
+		return false
 	}
 	return true
 }
 
-func canonicalDiagTarget(t model.DiagTarget, proto string) (host string, port int, path string) {
+func canonicalDiagTarget(t model.DiagTarget, proto string) (host string, port int, path string, matchPath bool) {
 	if strings.EqualFold(proto, "http") && strings.TrimSpace(t.URL) != "" {
-		h, p, pa := canonicalRawTarget(t.URL, proto)
+		h, p, pa := storage.ParseCanonicalTarget(t.URL, proto)
 		if h != "" {
-			return h, p, pa
+			return h, p, pa, true
 		}
 	}
-	host = normalizeHost(t.Host)
+	host = storage.NormalizeHost(t.Host)
 	if host == "" && t.URL != "" {
-		host, port, path = canonicalRawTarget(t.URL, proto)
+		host, port, path = storage.ParseCanonicalTarget(t.URL, proto)
 	}
 	switch strings.ToLower(proto) {
 	case "udp":
@@ -365,55 +432,7 @@ func canonicalDiagTarget(t model.DiagTarget, proto string) (host string, port in
 			}
 		}
 	}
-	return host, port, normalizePath(path)
-}
-
-func canonicalRawTarget(raw, proto string) (host string, port int, path string) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", 0, "/"
-	}
-	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return "", 0, "/"
-		}
-		host = normalizeHost(u.Hostname())
-		if pStr := u.Port(); pStr != "" {
-			if p, pErr := strconv.Atoi(pStr); pErr == nil {
-				port = p
-			}
-		} else if strings.EqualFold(u.Scheme, "http") {
-			port = 80
-		} else if strings.EqualFold(u.Scheme, "https") {
-			port = 443
-		}
-		return host, port, normalizePath(u.Path)
-	}
-
-	if ip := net.ParseIP(s); ip != nil {
-		return normalizeHost(ip.String()), defaultPortForProto(proto), "/"
-	}
-	if h, pStr, err := net.SplitHostPort(s); err == nil {
-		p, _ := strconv.Atoi(pStr)
-		return normalizeHost(h), p, "/"
-	}
-	return normalizeHost(s), defaultPortForProto(proto), "/"
-}
-
-func normalizeHost(h string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
-}
-
-func normalizePath(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return "/"
-	}
-	if !strings.HasPrefix(trimmed, "/") {
-		trimmed = "/" + trimmed
-	}
-	return trimmed
+	return host, port, storage.NormalizePath(path), strings.EqualFold(proto, "http") && t.URL != ""
 }
 
 func isPortScopedProto(proto string) bool {
@@ -422,19 +441,6 @@ func isPortScopedProto(proto string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func defaultPortForProto(proto string) int {
-	switch strings.ToLower(proto) {
-	case "tcp", "tls", "http", "quic":
-		return 443
-	case "udp":
-		return 9000
-	case "pmtu":
-		return 33434
-	default:
-		return 0
 	}
 }
 

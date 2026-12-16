@@ -104,7 +104,7 @@ func Analyze(res *model.TargetDiagResult) ([]model.Verdict, bool) {
 	}
 
 	// 3.5 Layer 3 / Path MTU Blackhole (EU DS-Lite / PPPoE / tunnel MTU reduction)
-	if res.PMTU != nil && res.PMTU.PMTU != nil {
+	if res.PMTU != nil && res.PMTU.PMTU != nil && !res.PMTU.PMTU.Unverifiable && res.PMTU.ErrorCode != model.ErrPMTUUnverifiable {
 		pd := res.PMTU.PMTU
 		if res.PMTU.ErrorCode == model.ErrPMTUReduced || (pd.DiscoveredMTU > 0 && pd.DiscoveredMTU < 1450) {
 			conf := 0.86

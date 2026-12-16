@@ -32,3 +32,41 @@ func TestSanitizeURL_MalformedAndDoHSecrets(t *testing.T) {
 		t.Fatalf("expected benign DoH param preserved: %s", gotDoH)
 	}
 }
+
+func TestSanitizeURL_InvalidPercentEscapesInQuery(t *testing.T) {
+	cases := []struct {
+		raw     string
+		secrets []string
+		keep    []string
+	}{
+		{
+			raw:     "https://cb.game.test/oauth?bad=%ZZ&code=secret_auth_999&access%5Ftoken=tok_enc_888&ok=1",
+			secrets: []string{"secret_auth_999", "tok_enc_888"},
+			keep:    []string{"ok=1"},
+		},
+		{
+			raw:     "https://cb.game.test/oauth?code=%ZZsecret_val_777&region=eu",
+			secrets: []string{"secret_val_777"},
+			keep:    []string{"region=eu"},
+		},
+		{
+			raw:     "https://cb.game.test/oauth?region=ru;access_token=%GGsemi_secret_555",
+			secrets: []string{"semi_secret_555"},
+			keep:    []string{"region=ru"},
+		},
+	}
+
+	for _, tc := range cases {
+		got := probe.SanitizeURL(tc.raw)
+		for _, secret := range tc.secrets {
+			if strings.Contains(got, secret) {
+				t.Errorf("raw=%q leaked secret %q -> %q", tc.raw, secret, got)
+			}
+		}
+		for _, k := range tc.keep {
+			if !strings.Contains(got, k) {
+				t.Errorf("raw=%q dropped benign param %q -> %q", tc.raw, k, got)
+			}
+		}
+	}
+}

@@ -34,6 +34,9 @@ type ProbeRunRecord struct {
 	ASN        uint      `json:"asn,omitempty"`
 	ISP        string    `json:"isp,omitempty"`
 	Target     string    `json:"target"`
+	TargetHost string    `json:"target_host,omitempty"`
+	TargetPort int       `json:"target_port,omitempty"`
+	TargetPath string    `json:"target_path,omitempty"`
 	Protocol   string    `json:"protocol"`
 	Success    bool      `json:"success"`
 	ErrorCode  string    `json:"error_code,omitempty"`
@@ -44,13 +47,17 @@ type ProbeRunRecord struct {
 
 // ProbeRunFilter filters historical probe runs for baseline diffing and API queries.
 type ProbeRunFilter struct {
-	Target   string
-	Protocol string
-	Region   string
-	Country  string
-	ASN      uint
-	Since    time.Time
-	Limit    int
+	Target     string
+	TargetHost string
+	TargetPort int
+	TargetPath string
+	MatchPath  bool
+	Protocol   string
+	Region     string
+	Country    string
+	ASN        uint
+	Since      time.Time
+	Limit      int
 }
 
 // DiagReportRecord persists an uploaded player/CLI diagnostic bundle and its baseline diff.

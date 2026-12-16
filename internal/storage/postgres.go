@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -66,6 +67,9 @@ func migratePostgres(ctx context.Context, db *sql.DB) error {
 			asn BIGINT NOT NULL DEFAULT 0,
 			isp TEXT NOT NULL DEFAULT '',
 			target TEXT NOT NULL,
+			target_host TEXT NOT NULL DEFAULT '',
+			target_port INTEGER NOT NULL DEFAULT 0,
+			target_path TEXT NOT NULL DEFAULT '/',
 			protocol TEXT NOT NULL,
 			success BOOLEAN NOT NULL,
 			error_code TEXT NOT NULL DEFAULT '',
@@ -73,7 +77,12 @@ func migratePostgres(ctx context.Context, db *sql.DB) error {
 			result_json TEXT NOT NULL,
 			created_at BIGINT NOT NULL
 		);`,
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_host TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_port INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE probe_runs ADD COLUMN IF NOT EXISTS target_path TEXT NOT NULL DEFAULT '/';`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_lookup ON probe_runs(target, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_canonical ON probe_runs(protocol, target_host, target_port, target_path, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_canonical_asn ON probe_runs(protocol, target_host, target_port, target_path, asn, created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_region_asn ON probe_runs(region, asn, created_at DESC);`,
 		`CREATE TABLE IF NOT EXISTS diag_reports (
 			report_id TEXT PRIMARY KEY,
@@ -97,6 +106,64 @@ func migratePostgres(ctx context.Context, db *sql.DB) error {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("postgres migrate: %w", err)
 		}
+	}
+	return backfillPostgresCanonicalTargets(ctx, db)
+}
+
+func backfillPostgresCanonicalTargets(ctx context.Context, db *sql.DB) error {
+	const batchSize = 500
+	for {
+		rows, err := db.QueryContext(ctx, `SELECT id, target, protocol, region, country FROM probe_runs WHERE target_host = '' LIMIT $1`, batchSize)
+		if err != nil {
+			return fmt.Errorf("postgres backfill select: %w", err)
+		}
+		type pendingRow struct {
+			id       int64
+			target   string
+			protocol string
+			region   string
+			country  string
+		}
+		var pending []pendingRow
+		for rows.Next() {
+			var r pendingRow
+			if sErr := rows.Scan(&r.id, &r.target, &r.protocol, &r.region, &r.country); sErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("postgres backfill scan: %w", sErr)
+			}
+			pending = append(pending, r)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return rErr
+		}
+		_ = rows.Close()
+
+		if len(pending) == 0 {
+			break
+		}
+		for _, r := range pending {
+			proto := strings.ToLower(strings.TrimSpace(r.protocol))
+			reg := strings.ToUpper(strings.TrimSpace(r.region))
+			ctry := strings.ToUpper(strings.TrimSpace(r.country))
+			h, port, pa := ParseCanonicalTarget(r.target, proto)
+			if h == "" {
+				h = "__unknown__"
+			}
+			if _, uErr := db.ExecContext(ctx, `UPDATE probe_runs SET protocol=$1, region=$2, country=$3, target_host=$4, target_port=$5, target_path=$6 WHERE id=$7`,
+				proto, reg, ctry, h, port, pa, r.id); uErr != nil {
+				return fmt.Errorf("postgres backfill update: %w", uErr)
+			}
+		}
+		if len(pending) < batchSize {
+			break
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE probe_runs SET protocol = LOWER(protocol), region = UPPER(region), country = UPPER(country) WHERE protocol != LOWER(protocol) OR region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return fmt.Errorf("postgres normalize probe_runs case: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE diag_reports SET region = UPPER(region), country = UPPER(country) WHERE region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return fmt.Errorf("postgres normalize diag_reports case: %w", err)
 	}
 	return nil
 }
@@ -184,65 +251,72 @@ func (p *PostgresStore) ListAgents(ctx context.Context) ([]AgentRecord, error) {
 	return out, rows.Err()
 }
 
-// SaveProbeRun inserts a probe execution record.
+// SaveProbeRun inserts a probe execution record with canonicalized endpoint columns.
 func (p *PostgresStore) SaveProbeRun(ctx context.Context, rec ProbeRunRecord) error {
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	fillCanonicalTarget(&rec)
 	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO probe_runs (task_id, agent_id, region, country, asn, isp, target, protocol, success, error_code, duration_ms, result_json, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		INSERT INTO probe_runs (task_id, agent_id, region, country, asn, isp, target, target_host, target_port, target_path, protocol, success, error_code, duration_ms, result_json, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 	`, rec.TaskID, rec.AgentID, rec.Region, rec.Country, rec.ASN, rec.ISP,
-		rec.Target, rec.Protocol, rec.Success, rec.ErrorCode, rec.DurationMS, rec.ResultJSON, rec.CreatedAt.UTC().UnixNano())
+		rec.Target, rec.TargetHost, rec.TargetPort, rec.TargetPath, rec.Protocol, rec.Success, rec.ErrorCode, rec.DurationMS, rec.ResultJSON, rec.CreatedAt.UTC().UnixNano())
 	return err
 }
 
-// ListProbeRuns filters recent probe runs.
+// ListProbeRuns filters recent probe runs in SQL before LIMIT using canonical endpoint columns.
 func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) ([]ProbeRunRecord, error) {
 	var (
 		clauses []string
 		args    []any
 		idx     = 1
 	)
-	if filter.Target != "" {
-		t := strings.ToLower(strings.TrimSpace(filter.Target))
-		clauses = append(clauses, fmt.Sprintf(`(
-			LOWER(target) = $%d
-			OR LOWER(target) LIKE $%d
-			OR LOWER(target) LIKE $%d
-			OR LOWER(target) LIKE $%d
-			OR LOWER(target) LIKE $%d
-			OR LOWER(target) LIKE $%d
-			OR LOWER(target) = $%d
-			OR LOWER(target) = $%d
-			OR LOWER(target) LIKE $%d
-		)`, idx, idx+1, idx+2, idx+3, idx+4, idx+5, idx+6, idx+7, idx+8))
-		args = append(args,
-			t,
-			t+":%",
-			"http://"+t+"/%",
-			"https://"+t+"/%",
-			"http://"+t+":%",
-			"https://"+t+":%",
-			"http://"+t,
-			"https://"+t,
-			"["+t+"]%",
-		)
-		idx += 9
+	targetHost := NormalizeHost(filter.TargetHost)
+	targetPort := filter.TargetPort
+	targetPath := filter.TargetPath
+	matchPath := filter.MatchPath
+	if targetHost == "" && filter.Target != "" {
+		h, port, pa := ParseCanonicalTarget(filter.Target, filter.Protocol)
+		targetHost = h
+		if strings.Contains(filter.Target, "://") {
+			if targetPort == 0 {
+				targetPort = port
+			}
+			targetPath = pa
+			matchPath = true
+		} else if _, _, splitErr := net.SplitHostPort(filter.Target); splitErr == nil && targetPort == 0 {
+			targetPort = port
+		}
+	}
+	if targetHost != "" {
+		clauses = append(clauses, fmt.Sprintf("target_host = $%d", idx))
+		args = append(args, targetHost)
+		idx++
+	}
+	if targetPort > 0 {
+		clauses = append(clauses, fmt.Sprintf("target_port = $%d", idx))
+		args = append(args, targetPort)
+		idx++
+	}
+	if matchPath {
+		clauses = append(clauses, fmt.Sprintf("target_path = $%d", idx))
+		args = append(args, NormalizePath(targetPath))
+		idx++
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, fmt.Sprintf("protocol = $%d", idx))
-		args = append(args, filter.Protocol)
+		args = append(args, strings.ToLower(strings.TrimSpace(filter.Protocol)))
 		idx++
 	}
 	if filter.Region != "" {
-		clauses = append(clauses, fmt.Sprintf("UPPER(region) = UPPER($%d)", idx))
-		args = append(args, filter.Region)
+		clauses = append(clauses, fmt.Sprintf("region = $%d", idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Region)))
 		idx++
 	}
 	if filter.Country != "" {
-		clauses = append(clauses, fmt.Sprintf("UPPER(country) = UPPER($%d)", idx))
-		args = append(args, filter.Country)
+		clauses = append(clauses, fmt.Sprintf("country = $%d", idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Country)))
 		idx++
 	}
 	if filter.ASN > 0 {
@@ -256,7 +330,7 @@ func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter
 		idx++
 	}
 
-	q := `SELECT id, task_id, agent_id, region, country, asn, isp, target, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs`
+	q := `SELECT id, task_id, agent_id, region, country, asn, isp, target, target_host, target_port, target_path, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs`
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -280,7 +354,7 @@ func (p *PostgresStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter
 			createdNS int64
 		)
 		if err := rows.Scan(&rec.ID, &rec.TaskID, &rec.AgentID, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-			&rec.Target, &rec.Protocol, &rec.Success, &rec.ErrorCode, &rec.DurationMS, &rec.ResultJSON, &createdNS); err != nil {
+			&rec.Target, &rec.TargetHost, &rec.TargetPort, &rec.TargetPath, &rec.Protocol, &rec.Success, &rec.ErrorCode, &rec.DurationMS, &rec.ResultJSON, &createdNS); err != nil {
 			return nil, err
 		}
 		rec.CreatedAt = time.Unix(0, createdNS).UTC()
@@ -294,6 +368,8 @@ func (p *PostgresStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	rec.Region = strings.ToUpper(strings.TrimSpace(rec.Region))
+	rec.Country = strings.ToUpper(strings.TrimSpace(rec.Country))
 	vcJSON := "[]"
 	if len(rec.VerdictCodes) > 0 {
 		b, err := json.Marshal(rec.VerdictCodes)
@@ -381,8 +457,8 @@ func (p *PostgresStore) ListDiagReports(ctx context.Context, limit int) ([]DiagR
 func (p *PostgresStore) CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT verdict_codes_json FROM diag_reports
-		WHERE UPPER(country) = UPPER($1) AND asn = $2 AND created_at >= $3
-	`, country, asn, since.UTC().UnixNano())
+		WHERE country = $1 AND asn = $2 AND created_at >= $3
+	`, strings.ToUpper(strings.TrimSpace(country)), asn, since.UTC().UnixNano())
 	if err != nil {
 		return 0, err
 	}

@@ -3,9 +3,12 @@ package pmtu
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
@@ -165,15 +168,17 @@ func (p *Prober) Probe(ctx context.Context, req model.ProbeRequest) (*model.Prob
 			details.DiscoveredMTU = 0
 			res.DurationMS = probe.DurationMS(time.Since(start))
 			res.Success = false
-			if expectReply && reasonMin == "blackhole-timeout" {
-				details.Unverifiable = true
-				details.CapabilityDegraded = true
-				res.ErrorCode = model.ErrPMTUUnverifiable
-				res.ErrorMessage = fmt.Sprintf("no UDP echo reply at minimum MTU %d; path MTU cannot be verified on this endpoint", minMTU)
+			if reasonMin == "EMSGSIZE" {
+				res.ErrorCode = model.ErrPMTUReduced
+				res.ErrorMessage = fmt.Sprintf("PMTU probe failed with EMSGSIZE even at minimum MTU %d", minMTU)
 				return res, nil
 			}
-			res.ErrorCode = model.ErrPMTUReduced
-			res.ErrorMessage = fmt.Sprintf("PMTU probe failed even at minimum MTU %d (%s)", minMTU, reasonMin)
+			// Timeout, ICMP port-unreachable (ECONNREFUSED), or other non-EMSGSIZE read failure at minMTU
+			// means the remote endpoint does not support UDP echo verification — NOT a confirmed MTU blackhole.
+			details.Unverifiable = true
+			details.CapabilityDegraded = true
+			res.ErrorCode = model.ErrPMTUUnverifiable
+			res.ErrorMessage = fmt.Sprintf("path MTU cannot be verified at minimum MTU %d (%s)", minMTU, reasonMin)
 			return res, nil
 		}
 
@@ -227,6 +232,9 @@ func tryMTUSize(ctx context.Context, conn *net.UDPConn, mtu, overhead int, expec
 		if isMsgSizeErr(err) {
 			return false, "EMSGSIZE"
 		}
+		if isPortRefusedErr(err) {
+			return false, "port-unreachable"
+		}
 		return false, err.Error()
 	}
 
@@ -248,10 +256,23 @@ func tryMTUSize(ctx context.Context, conn *net.UDPConn, mtu, overhead int, expec
 		if isMsgSizeErr(err) {
 			return false, "EMSGSIZE"
 		}
+		if isPortRefusedErr(err) {
+			return false, "port-unreachable"
+		}
 		return false, err.Error()
 	}
 	if n >= payloadSize {
 		return true, "echo-ok"
 	}
 	return false, fmt.Sprintf("short-echo(%d<%d)", n, payloadSize)
+}
+
+func isPortRefusedErr(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "actively refused") ||
+		strings.Contains(msg, "forcibly closed")
 }

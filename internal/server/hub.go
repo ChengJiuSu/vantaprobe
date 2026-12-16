@@ -289,6 +289,7 @@ func (h *AgentHub) Dispatch(ctx context.Context, selector map[string]string, req
 }
 
 func (h *AgentHub) recordProbeRun(taskID string, info protocol.AgentInfo, res *model.ProbeResult) {
+	sanitizeProbeResult(res)
 	if h.metrics != nil {
 		h.metrics.ObserveProbeRun(res.Protocol, info.Region, res.Success, string(res.ErrorCode), res.DurationMS)
 	}

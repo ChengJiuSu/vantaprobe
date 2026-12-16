@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -62,6 +63,9 @@ func migrateSQLite(db *sql.DB) error {
 			asn INTEGER NOT NULL DEFAULT 0,
 			isp TEXT NOT NULL DEFAULT '',
 			target TEXT NOT NULL,
+			target_host TEXT NOT NULL DEFAULT '',
+			target_port INTEGER NOT NULL DEFAULT 0,
+			target_path TEXT NOT NULL DEFAULT '/',
 			protocol TEXT NOT NULL,
 			success INTEGER NOT NULL,
 			error_code TEXT NOT NULL DEFAULT '',
@@ -94,6 +98,78 @@ func migrateSQLite(db *sql.DB) error {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("sqlite migrate: %w", err)
 		}
+	}
+	// Idempotent column upgrades for pre-v0.4.1 SQLite databases.
+	alterStmts := []string{
+		`ALTER TABLE probe_runs ADD COLUMN target_host TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE probe_runs ADD COLUMN target_port INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE probe_runs ADD COLUMN target_path TEXT NOT NULL DEFAULT '/'`,
+	}
+	for _, stmt := range alterStmts {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("sqlite alter: %w", err)
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_probe_runs_canonical ON probe_runs(protocol, target_host, target_port, target_path, created_at DESC)`); err != nil {
+		return fmt.Errorf("sqlite canonical index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_probe_runs_canonical_asn ON probe_runs(protocol, target_host, target_port, target_path, asn, created_at DESC)`); err != nil {
+		return fmt.Errorf("sqlite canonical asn index: %w", err)
+	}
+	if err := backfillSQLiteCanonicalTargets(db); err != nil {
+		return err
+	}
+	// Normalize mixed-case legacy rows that may already have target_host populated so index-seek equality matches all rows.
+	if _, err := db.Exec(`UPDATE probe_runs SET protocol = LOWER(protocol), region = UPPER(region), country = UPPER(country) WHERE protocol != LOWER(protocol) OR region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE diag_reports SET region = UPPER(region), country = UPPER(country) WHERE region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return err
+	}
+	return nil
+}
+
+func backfillSQLiteCanonicalTargets(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, target, protocol, region, country FROM probe_runs WHERE target_host = ''`)
+	if err != nil {
+		return err
+	}
+	type pendingRow struct {
+		id       int64
+		target   string
+		protocol string
+		region   string
+		country  string
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var r pendingRow
+		if err := rows.Scan(&r.id, &r.target, &r.protocol, &r.region, &r.country); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	_ = rows.Close()
+	for _, r := range pending {
+		proto := strings.ToLower(strings.TrimSpace(r.protocol))
+		reg := strings.ToUpper(strings.TrimSpace(r.region))
+		ctry := strings.ToUpper(strings.TrimSpace(r.country))
+		h, p, pa := ParseCanonicalTarget(r.target, proto)
+		if h == "" {
+			h = "__unknown__"
+		}
+		if _, err := db.Exec(`UPDATE probe_runs SET protocol=?, region=?, country=?, target_host=?, target_port=?, target_path=? WHERE id=?`,
+			proto, reg, ctry, h, p, pa, r.id); err != nil {
+			return err
+		}
+	}
+	// Normalize mixed-case legacy rows that may already have target_host populated so index-seek equality matches all rows.
+	if _, err := db.Exec(`UPDATE probe_runs SET protocol = LOWER(protocol), region = UPPER(region), country = UPPER(country) WHERE protocol != LOWER(protocol) OR region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE diag_reports SET region = UPPER(region), country = UPPER(country) WHERE region != UPPER(region) OR country != UPPER(country)`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -181,65 +257,70 @@ func (s *SQLiteStore) ListAgents(ctx context.Context) ([]AgentRecord, error) {
 	return out, rows.Err()
 }
 
-// SaveProbeRun persists a single agent probe result.
+// SaveProbeRun persists a single agent probe result with canonicalized endpoint columns.
 func (s *SQLiteStore) SaveProbeRun(ctx context.Context, rec ProbeRunRecord) error {
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	fillCanonicalTarget(&rec)
 	succ := 0
 	if rec.Success {
 		succ = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO probe_runs (task_id, agent_id, region, country, asn, isp, target, protocol, success, error_code, duration_ms, result_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO probe_runs (task_id, agent_id, region, country, asn, isp, target, target_host, target_port, target_path, protocol, success, error_code, duration_ms, result_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, rec.TaskID, rec.AgentID, rec.Region, rec.Country, rec.ASN, rec.ISP,
-		rec.Target, rec.Protocol, succ, rec.ErrorCode, rec.DurationMS, rec.ResultJSON, rec.CreatedAt.UTC().UnixNano())
+		rec.Target, rec.TargetHost, rec.TargetPort, rec.TargetPath, rec.Protocol, succ, rec.ErrorCode, rec.DurationMS, rec.ResultJSON, rec.CreatedAt.UTC().UnixNano())
 	return err
 }
 
-// ListProbeRuns queries recent probe runs matching the given filter.
+// ListProbeRuns queries recent probe runs matching canonical host/port/path/protocol filters in SQL before LIMIT.
 func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) ([]ProbeRunRecord, error) {
 	var (
 		clauses []string
 		args    []any
 	)
-	if filter.Target != "" {
-		t := strings.ToLower(strings.TrimSpace(filter.Target))
-		clauses = append(clauses, `(
-			LOWER(target) = ?
-			OR LOWER(target) LIKE ?
-			OR LOWER(target) LIKE ?
-			OR LOWER(target) LIKE ?
-			OR LOWER(target) LIKE ?
-			OR LOWER(target) LIKE ?
-			OR LOWER(target) = ?
-			OR LOWER(target) = ?
-			OR LOWER(target) LIKE ?
-		)`)
-		args = append(args,
-			t,
-			t+":%",
-			"http://"+t+"/%",
-			"https://"+t+"/%",
-			"http://"+t+":%",
-			"https://"+t+":%",
-			"http://"+t,
-			"https://"+t,
-			"["+t+"]%",
-		)
+	targetHost := NormalizeHost(filter.TargetHost)
+	targetPort := filter.TargetPort
+	targetPath := filter.TargetPath
+	matchPath := filter.MatchPath
+	if targetHost == "" && filter.Target != "" {
+		h, p, pa := ParseCanonicalTarget(filter.Target, filter.Protocol)
+		targetHost = h
+		if strings.Contains(filter.Target, "://") {
+			if targetPort == 0 {
+				targetPort = p
+			}
+			targetPath = pa
+			matchPath = true
+		} else if _, _, splitErr := net.SplitHostPort(filter.Target); splitErr == nil && targetPort == 0 {
+			targetPort = p
+		}
+	}
+	if targetHost != "" {
+		clauses = append(clauses, "target_host = ?")
+		args = append(args, targetHost)
+	}
+	if targetPort > 0 {
+		clauses = append(clauses, "target_port = ?")
+		args = append(args, targetPort)
+	}
+	if matchPath {
+		clauses = append(clauses, "target_path = ?")
+		args = append(args, NormalizePath(targetPath))
 	}
 	if filter.Protocol != "" {
 		clauses = append(clauses, "protocol = ?")
-		args = append(args, filter.Protocol)
+		args = append(args, strings.ToLower(strings.TrimSpace(filter.Protocol)))
 	}
 	if filter.Region != "" {
-		clauses = append(clauses, "UPPER(region) = UPPER(?)")
-		args = append(args, filter.Region)
+		clauses = append(clauses, "region = ?")
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Region)))
 	}
 	if filter.Country != "" {
-		clauses = append(clauses, "UPPER(country) = UPPER(?)")
-		args = append(args, filter.Country)
+		clauses = append(clauses, "country = ?")
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Country)))
 	}
 	if filter.ASN > 0 {
 		clauses = append(clauses, "asn = ?")
@@ -250,7 +331,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 		args = append(args, filter.Since.UTC().UnixNano())
 	}
 
-	q := `SELECT id, task_id, agent_id, region, country, asn, isp, target, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs`
+	q := `SELECT id, task_id, agent_id, region, country, asn, isp, target, target_host, target_port, target_path, protocol, success, error_code, duration_ms, result_json, created_at FROM probe_runs`
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -275,7 +356,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 			createdNS int64
 		)
 		if err := rows.Scan(&rec.ID, &rec.TaskID, &rec.AgentID, &rec.Region, &rec.Country, &rec.ASN, &rec.ISP,
-			&rec.Target, &rec.Protocol, &succInt, &rec.ErrorCode, &rec.DurationMS, &rec.ResultJSON, &createdNS); err != nil {
+			&rec.Target, &rec.TargetHost, &rec.TargetPort, &rec.TargetPath, &rec.Protocol, &succInt, &rec.ErrorCode, &rec.DurationMS, &rec.ResultJSON, &createdNS); err != nil {
 			return nil, err
 		}
 		rec.Success = succInt == 1
@@ -290,6 +371,8 @@ func (s *SQLiteStore) SaveDiagReport(ctx context.Context, rec DiagReportRecord) 
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	rec.Region = strings.ToUpper(strings.TrimSpace(rec.Region))
+	rec.Country = strings.ToUpper(strings.TrimSpace(rec.Country))
 	vcJSON := "[]"
 	if len(rec.VerdictCodes) > 0 {
 		b, err := json.Marshal(rec.VerdictCodes)
@@ -377,8 +460,8 @@ func (s *SQLiteStore) ListDiagReports(ctx context.Context, limit int) ([]DiagRep
 func (s *SQLiteStore) CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT verdict_codes_json FROM diag_reports
-		WHERE UPPER(country) = UPPER(?) AND asn = ? AND created_at >= ?
-	`, country, asn, since.UTC().UnixNano())
+		WHERE country = ? AND asn = ? AND created_at >= ?
+	`, strings.ToUpper(strings.TrimSpace(country)), asn, since.UTC().UnixNano())
 	if err != nil {
 		return 0, err
 	}

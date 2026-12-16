@@ -159,15 +159,20 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(regions)
 
+	probeTotal := 0
 	probeSuccess := 0
 	for _, p := range probes {
+		if strings.EqualFold(p.Protocol, "pmtu") && p.ErrorCode == string(model.ErrPMTUUnverifiable) {
+			continue
+		}
+		probeTotal++
 		if p.Success {
 			probeSuccess++
 		}
 	}
 	probeRate := 0.0
-	if len(probes) > 0 {
-		probeRate = float64(probeSuccess) / float64(len(probes)) * 100.0
+	if probeTotal > 0 {
+		probeRate = float64(probeSuccess) / float64(probeTotal) * 100.0
 	}
 
 	critReports := 0
@@ -210,7 +215,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"online_agents":             s.hub.OnlineCount(),
 		"regions":                   regions,
-		"recent_probe_total":        len(probes),
+		"recent_probe_total":        probeTotal,
 		"recent_probe_success_rate": probeRate,
 		"total_reports":             len(reports),
 		"critical_reports":          critReports,
@@ -389,7 +394,8 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verdictCodes := collectUniqueCriticalVerdicts(&report)
+	verdictCodes := collectUniqueNonHealthyVerdicts(&report)
+	criticalAlertCodes := collectUniqueCriticalVerdicts(&report)
 	reportJSON, _ := json.Marshal(&report)
 	diffJSON, _ := json.Marshal(diff)
 
@@ -424,11 +430,11 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		s.metrics.DiagVerdicts.WithLabelValues(regionLabel(country), asnStr, vc).Inc()
 	}
 
-	// Evaluate ASN aggregation alerting.
+	// Evaluate ASN aggregation alerting strictly on critical verdicts (never fire critical outage alerts on warning-only reports).
 	alertFired := false
-	if s.alerter.Enabled() && asn > 0 && len(verdictCodes) > 0 {
+	if s.alerter.Enabled() && asn > 0 && len(criticalAlertCodes) > 0 {
 		since := time.Now().UTC().Add(-s.alerter.Window())
-		for _, vc := range verdictCodes {
+		for _, vc := range criticalAlertCodes {
 			cnt, cErr := s.store.CountRecentReportsByASNVerdict(r.Context(), country, asn, vc, since)
 			if cErr != nil || cnt < s.alerter.Threshold() {
 				continue
@@ -504,11 +510,30 @@ func (s *Server) handleGetReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rec)
 }
 
+func collectUniqueNonHealthyVerdicts(r *model.DiagReport) []string {
+	var codes []string
+	for _, res := range r.Results {
+		for _, v := range res.Verdicts {
+			if v.Code == model.VerdictHealthy {
+				continue
+			}
+			c := string(v.Code)
+			if !slices.Contains(codes, c) {
+				codes = append(codes, c)
+			}
+		}
+	}
+	return codes
+}
+
 func collectUniqueCriticalVerdicts(r *model.DiagReport) []string {
 	var codes []string
 	for _, res := range r.Results {
 		for _, v := range res.Verdicts {
 			if v.Code == model.VerdictHealthy {
+				continue
+			}
+			if v.Severity != "" && v.Severity != model.SeverityCritical {
 				continue
 			}
 			c := string(v.Code)
