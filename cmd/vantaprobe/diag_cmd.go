@@ -26,6 +26,7 @@ func newDiagCmd() *cobra.Command {
 		profilePath string
 		outPath     string
 		uploadURL   string
+		lang        string
 		jsonOutput  bool
 		concurrency int
 		geoipASN    string
@@ -61,6 +62,9 @@ func newDiagCmd() *cobra.Command {
 			report, err := runner.RunProfile(context.Background(), profile)
 			if err != nil {
 				return err
+			}
+			if lang != "" && !strings.EqualFold(lang, "en") {
+				diagnose.LocalizeReport(report, lang)
 			}
 
 			if outPath != "" {
@@ -101,6 +105,7 @@ func newDiagCmd() *cobra.Command {
 	f.StringVarP(&profilePath, "profile", "p", "", "Path to diagnostic profile YAML/JSON file")
 	f.StringVarP(&outPath, "out", "o", "", "Write full structured JSON diagnostic bundle to file")
 	f.StringVar(&uploadURL, "upload", "", "Upload report to a VantaProbe server (e.g. http://server:8080) for baseline diff")
+	f.StringVar(&lang, "lang", "en", "Diagnostic output language: en, zh, ru")
 	f.BoolVar(&jsonOutput, "json", false, "Print full JSON diagnostic report to stdout")
 	f.IntVar(&concurrency, "concurrency", 4, "Maximum targets to probe concurrently")
 	f.StringVar(&geoipASN, "geoip-asn", "", "Optional path to MaxMind GeoLite2-ASN.mmdb for MTR ASN annotations")

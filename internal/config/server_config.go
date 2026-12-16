@@ -15,6 +15,7 @@ type ServerConfig struct {
 	ListenAddr        string          `yaml:"listen_addr" json:"listen_addr"`
 	StorageDriver     string          `yaml:"storage_driver" json:"storage_driver"`
 	StorageDSN        string          `yaml:"storage_dsn" json:"storage_dsn"`
+	ClickHouseURL     string          `yaml:"clickhouse_url" json:"clickhouse_url"`
 	AgentToken        string          `yaml:"agent_token" json:"agent_token"`
 	AdminToken        string          `yaml:"admin_token" json:"admin_token"`
 	GeoIPASNPath      string          `yaml:"geoip_asn_path" json:"geoip_asn_path"`

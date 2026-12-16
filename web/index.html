@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VantaProbe — Global Game-Ops Network Diagnostics</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a2e;
+    --panel-alt: #19233d;
+    --border: #263354;
+    --text: #e5ecff;
+    --muted: #8b9cc4;
+    --accent: #4f8cff;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --crit: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 32px; height: 32px; border-radius: 8px;
+    background: linear-gradient(135deg, #4f8cff, #7c3aed);
+    display: grid; place-items: center; font-weight: 800; color: #fff;
+  }
+  .brand h1 { font-size: 18px; margin: 0; }
+  .brand span { font-size: 12px; color: var(--muted); }
+  .controls { display: flex; align-items: center; gap: 10px; }
+  select, input, button {
+    background: var(--panel-alt);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  button { cursor: pointer; font-weight: 600; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:hover { opacity: 0.92; }
+  main { max-width: 1400px; margin: 0 auto; padding: 20px 24px 48px; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .kpi .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .value { font-size: 28px; font-weight: 700; margin-top: 6px; }
+  .kpi .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 18px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+  tr.clickable:hover { background: var(--panel-alt); cursor: pointer; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; font-family: var(--mono);
+  }
+  .b-ok { background: rgba(34,197,94,0.16); color: var(--ok); }
+  .b-warn { background: rgba(245,158,11,0.18); color: var(--warn); }
+  .b-crit { background: rgba(239,68,68,0.18); color: var(--crit); }
+  .b-info { background: rgba(79,140,255,0.18); color: var(--accent); }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .form-row input, .form-row select { flex: 1; min-width: 120px; }
+  .waterfall-row {
+    display: grid; grid-template-columns: 90px 1fr 70px;
+    align-items: center; gap: 10px; margin: 6px 0; font-size: 12px;
+  }
+  .bar-track { height: 10px; background: var(--panel-alt); border-radius: 5px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 5px; }
+  .detail-box {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin-top: 12px;
+  }
+  pre {
+    background: #080c18;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    margin: 8px 0 0;
+  }
+  .empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">VP</div>
+    <div>
+      <h1>VantaProbe Console</h1>
+      <span id="subtitle">Global Game-Ops Network Probing &amp; Root-Cause Diagnostics</span>
+    </div>
+  </div>
+  <div class="controls">
+    <select id="langSelect">
+      <option value="en">English</option>
+      <option value="zh">中文</option>
+      <option value="ru">Русский</option>
+    </select>
+    <button class="primary" id="refreshBtn">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <section class="kpis">
+    <div class="kpi">
+      <div class="label" data-i18n="kpiAgents">Online PoP Agents</div>
+      <div class="value" id="kpiOnline">-</div>
+      <div class="sub" id="kpiRegions">-</div>
+    </div>
+    <div class="kpi">
+      <div class="label" data-i18n="kpiProbeRate">Recent Probe Success</div>
+      <div class="value" id="kpiSuccess">-</div>
+      <div class="sub" id="kpiProbeTotal">-</div>
+    </div>
+    <div class="kpi">
+      <div class="label" data-i18n="kpiCritical">Critical Diag Reports</div>
+      <div class="value" id="kpiCritReports">-</div>
+      <div class="sub" id="kpiTotalReports">-</div>
+    </div>
+    <div class="kpi">
+      <div class="label" data-i18n="kpiTopASN">Top Impacted ASN</div>
+      <div class="value" id="kpiASN">-</div>
+      <div class="sub" id="kpiASNSub">-</div>
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card">
+      <h2><span data-i18n="asnTitle">ASN &amp; Regional Incident Aggregation</span></h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Country</th>
+            <th>ASN / ISP</th>
+            <th>Verdict</th>
+            <th>Count</th>
+            <th>Scope</th>
+          </tr>
+        </thead>
+        <tbody id="asnTable"><tr><td colspan="5" class="empty">Loading...</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2><span data-i18n="dispatchTitle">On-Demand PoP Probe Dispatch</span></h2>
+      <div class="form-row">
+        <select id="dProto">
+          <option value="tls">tls (SNI/DPI)</option>
+          <option value="http">http</option>
+          <option value="dns">dns</option>
+          <option value="tcp">tcp</option>
+          <option value="udp">udp</option>
+          <option value="quic">quic (H3)</option>
+          <option value="mtr">mtr</option>
+          <option value="pmtu">pmtu</option>
+        </select>
+        <input id="dTarget" placeholder="login.example.com or https://..." />
+        <input id="dRegion" placeholder="Selector region (e.g. RU)" />
+      </div>
+      <div class="form-row">
+        <input id="dControlSNI" placeholder="Optional control SNI (for TLS DPI)" />
+        <input id="dToken" type="password" placeholder="Admin token (if configured)" />
+        <button class="primary" id="dispatchBtn">Dispatch</button>
+      </div>
+      <div id="dispatchOut"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2><span data-i18n="agentsTitle">Global PoP Probe Agents</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Agent ID</th>
+          <th>Status</th>
+          <th>Region / Country</th>
+          <th>ASN / ISP</th>
+          <th>Tags</th>
+          <th>Version</th>
+          <th>Last Seen</th>
+        </tr>
+      </thead>
+      <tbody id="agentsTable"><tr><td colspan="7" class="empty">Loading...</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2><span data-i18n="reportsTitle">Uploaded Player Diagnostic Reports (Click to Inspect Waterfall &amp; Diff)</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Report ID</th>
+          <th>Profile</th>
+          <th>Country / ASN</th>
+          <th>Client IP (Anon)</th>
+          <th>Status</th>
+          <th>Baseline Scope</th>
+          <th>Verdicts</th>
+          <th>Time</th>
+        </tr>
+      </thead>
+      <tbody id="reportsTable"><tr><td colspan="8" class="empty">Loading...</td></tr></tbody>
+    </table>
+    <div id="reportDetail"></div>
+  </section>
+</main>
+
+<script>
+const I18N = {
+  en: {
+    subtitle: "Global Game-Ops Network Probing & Root-Cause Diagnostics",
+    kpiAgents: "Online PoP Agents",
+    kpiProbeRate: "Recent Probe Success",
+    kpiCritical: "Critical Diag Reports",
+    kpiTopASN: "Top Impacted ASN",
+    asnTitle: "ASN & Regional Incident Aggregation",
+    dispatchTitle: "On-Demand PoP Probe Dispatch",
+    agentsTitle: "Global PoP Probe Agents",
+    reportsTitle: "Uploaded Player Diagnostic Reports (Click to Inspect Waterfall & Diff)",
+    refresh: "Refresh",
+    dispatch: "Dispatch",
+  },
+  zh: {
+    subtitle: "面向全球游戏运维的网络检测与自动根因归因平台",
+    kpiAgents: "在线 PoP 探针数",
+    kpiProbeRate: "近期拨测成功率",
+    kpiCritical: "严重诊断报告数",
+    kpiTopASN: "受影响最高 ASN",
+    asnTitle: "ASN 与区域故障聚合看板",
+    dispatchTitle: "按区域定向下发实时探测",
+    agentsTitle: "全球分布式 PoP 探针节点",
+    reportsTitle: "玩家上传诊断报告（点击展开阶段瀑布图、MTR 路径与基线 Diff）",
+    refresh: "刷新",
+    dispatch: "下发探测",
+  },
+  ru: {
+    subtitle: "Платформа глобальной сетевой диагностики для игровых сервисов",
+    kpiAgents: "Онлайн PoP агенты",
+    kpiProbeRate: "Успешность проверок",
+    kpiCritical: "Критические отчеты",
+    kpiTopASN: "Основной проблемный ASN",
+    asnTitle: "Агрегация инцидентов по ASN и регионам",
+    dispatchTitle: "Запуск проверки на PoP агентах",
+    agentsTitle: "Распределенные PoP агенты",
+    reportsTitle: "Отчеты диагностики игроков (нажмите для просмотра Waterfall и Diff)",
+    refresh: "Обновить",
+    dispatch: "Запустить",
+  }
+};
+
+function applyLang(lang) {
+  const dict = I18N[lang] || I18N.en;
+  document.getElementById("subtitle").textContent = dict.subtitle;
+  document.getElementById("refreshBtn").textContent = dict.refresh;
+  document.getElementById("dispatchBtn").textContent = dict.dispatch;
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const k = el.getAttribute("data-i18n");
+    if (dict[k]) el.textContent = dict[k];
+  });
+}
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function statusBadge(val) {
+  const u = String(val || "").toUpperCase();
+  if (u === "ONLINE" || u === "HEALTHY" || u === "OK") return `<span class="badge b-ok">${esc(u)}</span>`;
+  if (u === "DEGRADED" || u === "SINGLE_USER_LOCAL" || u === "NO_BASELINE") return `<span class="badge b-warn">${esc(u)}</span>`;
+  if (u === "CRITICAL" || u === "OFFLINE" || u === "ISP_REGIONAL_OUTAGE" || u === "ORIGIN_OR_CDN_OUTAGE") return `<span class="badge b-crit">${esc(u)}</span>`;
+  return `<span class="badge b-info">${esc(u || "-")}</span>`;
+}
+
+async function fetchJSON(url, opts) {
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+async function loadAll() {
+  try {
+    const [summary, agentsResp, reportsResp] = await Promise.all([
+      fetchJSON("/api/v1/summary"),
+      fetchJSON("/api/v1/agents"),
+      fetchJSON("/api/v1/reports?limit=30"),
+    ]);
+
+    document.getElementById("kpiOnline").textContent = summary.online_agents;
+    document.getElementById("kpiRegions").textContent = "Regions: " + ((summary.regions || []).join(", ") || "none");
+    document.getElementById("kpiSuccess").textContent = summary.recent_probe_total > 0 ? summary.recent_probe_success_rate.toFixed(1) + "%" : "N/A";
+    document.getElementById("kpiProbeTotal").textContent = `${summary.recent_probe_total} recent runs`;
+    document.getElementById("kpiCritReports").textContent = summary.critical_reports;
+    document.getElementById("kpiTotalReports").textContent = `${summary.total_reports} total uploaded`;
+
+    const clusters = summary.asn_incidents || [];
+    if (clusters.length > 0) {
+      document.getElementById("kpiASN").textContent = clusters[0].asn ? ("AS" + clusters[0].asn) : clusters[0].country;
+      document.getElementById("kpiASNSub").textContent = `${clusters[0].isp || clusters[0].country} (${clusters[0].count} reports)`;
+    } else {
+      document.getElementById("kpiASN").textContent = "None";
+      document.getElementById("kpiASNSub").textContent = "No active ASN clusters";
+    }
+
+    const asnBody = document.getElementById("asnTable");
+    asnBody.innerHTML = clusters.length === 0
+      ? `<tr><td colspan="5" class="empty">No critical ASN incident clusters recorded yet.</td></tr>`
+      : clusters.map(c => `<tr>
+          <td>${esc(c.country || "-")}</td>
+          <td><span class="mono">AS${esc(c.asn)}</span> ${esc(c.isp || "")}</td>
+          <td><span class="badge b-crit">${esc(c.verdict_code)}</span></td>
+          <td><strong>${esc(c.count)}</strong></td>
+          <td>${statusBadge(c.latest_scope)}</td>
+        </tr>`).join("");
+
+    const agents = agentsResp.agents || [];
+    document.getElementById("agentsTable").innerHTML = agents.length === 0
+      ? `<tr><td colspan="7" class="empty">No agents connected yet. Start one with: vantaprobe agent --server ...</td></tr>`
+      : agents.map(a => `<tr>
+          <td class="mono">${esc(a.id)}</td>
+          <td>${statusBadge(a.status)}</td>
+          <td>${esc(a.region || "-")} / ${esc(a.country || "-")}</td>
+          <td><span class="mono">${a.asn ? "AS" + esc(a.asn) : "-"}</span> ${esc(a.isp || "")}</td>
+          <td class="mono">${esc(JSON.stringify(a.tags || {}))}</td>
+          <td class="mono">${esc(a.version || "-")}</td>
+          <td class="mono">${esc(new Date(a.last_seen_at).toLocaleTimeString())}</td>
+        </tr>`).join("");
+
+    const reports = reportsResp.reports || [];
+    document.getElementById("reportsTable").innerHTML = reports.length === 0
+      ? `<tr><td colspan="8" class="empty">No player diagnostic reports uploaded yet. Run: vantaprobe diag --profile ... --upload http://...</td></tr>`
+      : reports.map(r => `<tr class="clickable" onclick="inspectReport('${esc(r.report_id)}')">
+          <td class="mono">${esc(r.report_id)}</td>
+          <td>${esc(r.profile_name)}</td>
+          <td>${esc(r.country || "-")} / <span class="mono">AS${esc(r.asn || 0)}</span></td>
+          <td class="mono">${esc(r.client_ip_anon || "-")}</td>
+          <td>${statusBadge(r.overall_status)}</td>
+          <td>${statusBadge(r.scope)}</td>
+          <td class="mono">${esc((r.verdict_codes || []).join(", ") || "HEALTHY")}</td>
+          <td class="mono">${esc(new Date(r.created_at).toLocaleString())}</td>
+        </tr>`).join("");
+  } catch (err) {
+    console.error("refresh error:", err);
+  }
+}
+
+async function inspectReport(id) {
+  const box = document.getElementById("reportDetail");
+  box.innerHTML = `<div class="detail-box">Loading ${esc(id)}...</div>`;
+  try {
+    const rec = await fetchJSON("/api/v1/reports/" + encodeURIComponent(id));
+    const report = JSON.parse(rec.report_json || "{}");
+    const diff = rec.diff_json ? JSON.parse(rec.diff_json) : null;
+
+    let html = `<div class="detail-box">`;
+    html += `<h3>Report ${esc(rec.report_id)} ${statusBadge(rec.overall_status)} ${statusBadge(rec.scope)}</h3>`;
+    if (diff) {
+      html += `<p><strong>Baseline Diff:</strong> ${esc(diff.summary)}</p>`;
+    }
+
+    (report.results || []).forEach(tr => {
+      html += `<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);">`;
+      html += `<strong>${esc(tr.target.name)}</strong> (<span class="mono">${esc(tr.target.host)}:${esc(tr.target.port)}</span>) `;
+      (tr.verdicts || []).forEach(v => {
+        html += statusBadge(v.code) + ` <span class="mono">${Math.round((v.confidence||0)*100)}%</span> `;
+      });
+
+      // Layered timing waterfall
+      const stages = [];
+      if (tr.dns) stages.push(["DNS", tr.dns.duration_ms || 0, "#38bdf8"]);
+      if (tr.tcp_v4) stages.push(["TCPv4", tr.tcp_v4.duration_ms || 0, "#4f8cff"]);
+      if (tr.tls && tr.tls.tls) stages.push(["TLS HS", tr.tls.tls.handshake_ms || 0, "#a855f7"]);
+      if (tr.http && tr.http.http) {
+        stages.push(["HTTP TTFB", tr.http.http.ttfb_ms || 0, "#22c55e"]);
+        stages.push(["HTTP Body", tr.http.http.body_ms || 0, "#f59e0b"]);
+      }
+      if (tr.udp) stages.push(["UDP Burst", tr.udp.duration_ms || 0, "#ec4899"]);
+      if (tr.quic) stages.push(["QUIC/H3", tr.quic.duration_ms || 0, "#14b8a6"]);
+      const maxMS = Math.max(1, ...stages.map(s => s[1]));
+      if (stages.length > 0) {
+        html += `<div style="margin-top:8px;">`;
+        stages.forEach(([label, ms, color]) => {
+          const pct = Math.min(100, Math.max(2, (ms / maxMS) * 100));
+          html += `<div class="waterfall-row"><span class="mono">${esc(label)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${color};"></div></div><span class="mono">${ms.toFixed(1)}ms</span></div>`;
+        });
+        html += `</div>`;
+      }
+
+      // MTR Hops if present
+      if (tr.mtr && tr.mtr.mtr && tr.mtr.mtr.hops && tr.mtr.mtr.hops.length > 0) {
+        html += `<div style="margin-top:8px;"><strong>MTR Path (${esc(tr.mtr.mtr.probe_mode)}):</strong><table><thead><tr><th>TTL</th><th>IP</th><th>ASN / ISP</th><th>Country</th><th>Loss</th><th>Avg RTT</th></tr></thead><tbody>`;
+        tr.mtr.mtr.hops.forEach(h => {
+          html += `<tr><td class="mono">${h.ttl}</td><td class="mono">${esc(h.ip || "*")}</td><td>${h.asn ? "AS"+h.asn+" " : ""}${esc(h.isp || "")}${h.asn_changed ? ' <span class="badge b-warn">ASNΔ</span>' : ""}</td><td>${esc(h.country || "-")}</td><td class="mono">${(h.loss_percent||0).toFixed(1)}%</td><td class="mono">${(h.avg_ms||0).toFixed(1)}ms</td></tr>`;
+        });
+        html += `</tbody></table></div>`;
+      }
+
+      // Verdicts & Recommendations
+      (tr.verdicts || []).forEach(v => {
+        if (v.code === "HEALTHY") return;
+        html += `<div style="margin-top:8px;font-size:12px;">`;
+        html += `<div><strong>${esc(v.code)}:</strong> ${esc(v.summary)}</div>`;
+        (v.evidence || []).forEach(e => { html += `<div class="mono" style="color:var(--muted);">• ${esc(e)}</div>`; });
+        (v.recommendations || []).forEach(a => { html += `<div style="color:#93c5fd;">→ ${esc(a)}</div>`; });
+        html += `</div>`;
+      });
+      html += `</div>`;
+    });
+
+    html += `</div>`;
+    box.innerHTML = html;
+  } catch (err) {
+    box.innerHTML = `<div class="detail-box">Error: ${esc(err.message)}</div>`;
+  }
+}
+
+document.getElementById("dispatchBtn").addEventListener("click", async () => {
+  const out = document.getElementById("dispatchOut");
+  const proto = document.getElementById("dProto").value;
+  const target = document.getElementById("dTarget").value.trim();
+  const region = document.getElementById("dRegion").value.trim();
+  const controlSNI = document.getElementById("dControlSNI").value.trim();
+  const token = document.getElementById("dToken").value.trim();
+  if (!target) { out.innerHTML = `<span class="badge b-warn">Target required</span>`; return; }
+
+  const body = {
+    selector: region ? { region } : {},
+    request: { protocol: proto, target }
+  };
+  if (proto === "tls" && controlSNI) body.request.tls = { control_sni: controlSNI };
+
+  out.innerHTML = `<div class="mono" style="color:var(--muted);">Dispatching...</div>`;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = "Bearer " + token;
+    const data = await fetchJSON("/api/v1/tasks/dispatch", { method: "POST", headers, body: JSON.stringify(body) });
+    out.innerHTML = `<pre>${esc(JSON.stringify(data, null, 2))}</pre>`;
+    loadAll();
+  } catch (err) {
+    out.innerHTML = `<div class="badge b-crit">${esc(err.message)}</div>`;
+  }
+});
+
+document.getElementById("langSelect").addEventListener("change", e => applyLang(e.target.value));
+document.getElementById("refreshBtn").addEventListener("click", loadAll);
+
+loadAll();
+setInterval(loadAll, 15000);
+</script>
+</body>
+</html>

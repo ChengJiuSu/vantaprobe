@@ -1,6 +1,9 @@
 listen_addr: ":8080"
+# Supported drivers: sqlite (default), postgres, sqlite+clickhouse, postgres+clickhouse
 storage_driver: "sqlite"
 storage_dsn: "vantaprobe.db"
+# ClickHouse HTTP endpoint (required only when using *+clickhouse hybrid drivers)
+clickhouse_url: ""
 
 # Shared tokens for agent registration and admin on-demand task dispatch.
 agent_token: "change-me-agent-token"

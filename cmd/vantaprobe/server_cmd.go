@@ -21,11 +21,13 @@ import (
 
 func newServerCmd() *cobra.Command {
 	var (
-		configPath string
-		listenAddr string
-		storageDSN string
-		agentToken string
-		adminToken string
+		configPath    string
+		listenAddr    string
+		storageDriver string
+		storageDSN    string
+		clickhouseURL string
+		agentToken    string
+		adminToken    string
 	)
 
 	cmd := &cobra.Command{
@@ -42,8 +44,14 @@ func newServerCmd() *cobra.Command {
 			if listenAddr != "" {
 				cfg.ListenAddr = listenAddr
 			}
+			if storageDriver != "" {
+				cfg.StorageDriver = storageDriver
+			}
 			if storageDSN != "" {
 				cfg.StorageDSN = storageDSN
+			}
+			if clickhouseURL != "" {
+				cfg.ClickHouseURL = clickhouseURL
 			}
 			if agentToken != "" {
 				cfg.AgentToken = agentToken
@@ -54,7 +62,7 @@ func newServerCmd() *cobra.Command {
 
 			logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-			store, err := storage.OpenSQLite(cfg.StorageDSN)
+			store, err := storage.Open(cfg.StorageDriver, cfg.StorageDSN, cfg.ClickHouseURL)
 			if err != nil {
 				return err
 			}
@@ -106,7 +114,9 @@ func newServerCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVarP(&configPath, "config", "c", "", "Path to YAML server config file")
 	f.StringVar(&listenAddr, "listen", "", "HTTP listen address override (default :8080)")
-	f.StringVar(&storageDSN, "dsn", "", "SQLite database path override (default vantaprobe.db)")
+	f.StringVar(&storageDriver, "storage-driver", "", "Storage driver: sqlite, postgres, sqlite+clickhouse, postgres+clickhouse")
+	f.StringVar(&storageDSN, "dsn", "", "Database DSN/path override (default vantaprobe.db)")
+	f.StringVar(&clickhouseURL, "clickhouse-url", "", "ClickHouse HTTP endpoint (for *+clickhouse hybrid drivers)")
 	f.StringVar(&agentToken, "agent-token", "", "Shared Bearer token required for agent WebSocket connections")
 	f.StringVar(&adminToken, "admin-token", "", "Shared Bearer token required for admin task dispatch API")
 

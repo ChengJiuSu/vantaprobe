@@ -20,6 +20,7 @@ import (
 	"github.com/ChengJiuSu/vantaprobe/internal/storage"
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe"
+	"github.com/ChengJiuSu/vantaprobe/web"
 )
 
 // Server is the VantaProbe control plane exposing REST APIs, Agent WebSocket Hub,
@@ -89,8 +90,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /", web.IndexHandler())
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
+	s.mux.HandleFunc("GET /api/v1/summary", s.handleSummary)
 	s.mux.HandleFunc("GET /api/v1/agent/ws", s.hub.HandleAgentWS)
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/tasks/dispatch", s.handleDispatchTask)
@@ -104,6 +107,94 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "ok",
 		"online_agents": s.hub.OnlineCount(),
+	})
+}
+
+type asnIncidentCluster struct {
+	Country     string `json:"country"`
+	ASN         uint   `json:"asn"`
+	ISP         string `json:"isp,omitempty"`
+	VerdictCode string `json:"verdict_code"`
+	Count       int    `json:"count"`
+	LatestScope string `json:"latest_scope,omitempty"`
+}
+
+func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
+	agents, _ := s.store.ListAgents(r.Context())
+	probes, _ := s.store.ListProbeRuns(r.Context(), storage.ProbeRunFilter{
+		Since: time.Now().UTC().Add(-1 * time.Hour),
+		Limit: 500,
+	})
+	reports, _ := s.store.ListDiagReports(r.Context(), 200)
+
+	regionSet := make(map[string]bool)
+	for _, a := range agents {
+		if a.Status == "online" && a.Region != "" {
+			regionSet[strings.ToUpper(a.Region)] = true
+		}
+	}
+	regions := make([]string, 0, len(regionSet))
+	for reg := range regionSet {
+		regions = append(regions, reg)
+	}
+	slices.Sort(regions)
+
+	probeSuccess := 0
+	for _, p := range probes {
+		if p.Success {
+			probeSuccess++
+		}
+	}
+	probeRate := 0.0
+	if len(probes) > 0 {
+		probeRate = float64(probeSuccess) / float64(len(probes)) * 100.0
+	}
+
+	critReports := 0
+	clusterMap := make(map[string]*asnIncidentCluster)
+	for _, rep := range reports {
+		if rep.OverallStatus == "CRITICAL" {
+			critReports++
+		}
+		for _, vc := range rep.VerdictCodes {
+			if vc == "" || vc == string(model.VerdictHealthy) {
+				continue
+			}
+			key := fmt.Sprintf("%s|%d|%s", strings.ToUpper(rep.Country), rep.ASN, vc)
+			c, ok := clusterMap[key]
+			if !ok {
+				c = &asnIncidentCluster{
+					Country:     strings.ToUpper(rep.Country),
+					ASN:         rep.ASN,
+					ISP:         rep.ISP,
+					VerdictCode: vc,
+					LatestScope: rep.Scope,
+				}
+				clusterMap[key] = c
+			}
+			c.Count++
+		}
+	}
+
+	clusters := make([]asnIncidentCluster, 0, len(clusterMap))
+	for _, c := range clusterMap {
+		clusters = append(clusters, *c)
+	}
+	slices.SortFunc(clusters, func(a, b asnIncidentCluster) int {
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.Country, b.Country)
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"online_agents":             s.hub.OnlineCount(),
+		"regions":                   regions,
+		"recent_probe_total":        len(probes),
+		"recent_probe_success_rate": probeRate,
+		"total_reports":             len(reports),
+		"critical_reports":          critReports,
+		"asn_incidents":             clusters,
 	})
 }
 
