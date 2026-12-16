@@ -580,14 +580,6 @@
           (v.evidence || []).forEach(function (e) { html += '<div class="mono" style="color:var(--muted);">• ' + esc(e) + "</div>"; });
           (v.recommendations || []).forEach(function (a) { html += '<div style="color:#93c5fd;">→ ' + esc(a) + "</div>"; });
           html += "</div>";
-        }
-        if (tr.ping && tr.ping.ping) {
-          var pd = tr.ping.ping;
-          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:6px;">Ping (' + esc(pd.mode) + "): " + esc(pd.received) + "/" + esc(pd.sent) + " | Loss " + esc(pd.loss_percent) + "% | Min/P50/P95/Max " + esc(pd.min_ms) + "/" + esc(pd.p50_ms) + "/" + esc(pd.p95_ms) + "/" + esc(pd.max_ms) + "ms | Jitter " + esc(pd.jitter_ms) + "ms</div>";
-        }
-        if (tr.tls && tr.tls.tls) {
-          var td = tr.tls.tls;
-          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;">TLS: ' + esc(td.tls_version || "-") + " " + esc(td.cipher_suite || "") + (td.alpn ? " [" + esc(td.alpn) + "]" : "") + (td.cert_issuer ? " | Issuer: " + esc(td.cert_issuer) : "") + " | Verified: " + (td.cert_verified ? "Yes" : "No") + "</div>";
         });
         html += "</div>";
       });
