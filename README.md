@@ -97,16 +97,26 @@ flowchart LR
 
 ## Quick Start (5 Minutes)
 
-### Option A: Docker Compose (Server + RU / SEA / EU PoP Agents)
+### Option A: Docker Compose (Separated Production vs. Local Demo)
 
-```bash
-git clone https://github.com/ChengJiuSu/vantaprobe.git
-cd vantaprobe
-make docker-up
-# Or: docker compose -f deployments/docker-compose.yml up --build
-```
+- **Production (Server & Agents on separate hosts)**:
+  ```bash
+  cp deployments/.env.example deployments/.env   # set AGENT_TOKEN, ADMIN_TOKEN, SERVER_URL, AGENT_COUNTRY...
 
-Open **http://127.0.0.1:8080** in your browser and enter `dev-admin-token` in the top-right **Admin Token** box.
+  # On the central Server host:
+  make docker-server-up   # uses deployments/docker-compose.server.yml
+
+  # On each regional PoP host (RU / SEA / EU):
+  make docker-agent-up    # uses deployments/docker-compose.agent.yml
+  ```
+- **Local all-in-one demo (1 host with 3 simulated agents)**:
+  ```bash
+  git clone https://github.com/ChengJiuSu/vantaprobe.git
+  cd vantaprobe
+  make docker-up          # uses deployments/docker-compose.yml
+  ```
+
+Open **http://127.0.0.1:8080** in your browser and enter `dev-admin-token` (or your configured `ADMIN_TOKEN`) in the top-right **Admin Token** box.
 
 ### Option B: Build from Source (Pure Go, Zero CGO)
 

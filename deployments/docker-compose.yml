@@ -1,3 +1,8 @@
+# LOCAL ALL-IN-ONE DEMO ONLY (1 Server + 3 Simulated Regional Agents on one host).
+# For real production deployments, run Server and Agents on SEPARATE machines using:
+#   - Central Server: deployments/docker-compose.server.yml  (make docker-server-up)
+#   - Remote PoPs:    deployments/docker-compose.agent.yml   (make docker-agent-up)
+
 services:
   vantaprobe-server:
     image: vantaprobe:local

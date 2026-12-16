@@ -97,20 +97,31 @@ flowchart LR
 
 ## 5 分钟快速体验
 
-### 方式一：Docker Compose 一键启动（Server + RU/SEA/EU 三地探针）
+### 方式一：Docker Compose（生产分离部署 / 本地演示）
 
-```bash
-git clone https://github.com/ChengJiuSu/vantaprobe.git
-cd vantaprobe
-make docker-up
+- **生产推荐：Server 与各地区 Agent 分机部署**（使用 `deployments/.env` 配置 Token 与区域信息）：
+  ```bash
+  cp deployments/.env.example deployments/.env   # 修改 AGENT_TOKEN、ADMIN_TOKEN、SERVER_URL、AGENT_COUNTRY 等
 
-# 国内网络环境（指定镜像源与 GOPROXY，使用 sudo docker-compose）：
-make docker-up \
-  DOCKER_COMPOSE="sudo docker-compose" \
-  GO_IMAGE=docker.m.daocloud.io/library/golang:1.26-alpine \
-  ALPINE_IMAGE=docker.m.daocloud.io/library/alpine:3.21 \
-  GOPROXY=https://goproxy.cn,direct
-```
+  # 1. 在中心控制面服务器启动 Server（deployments/docker-compose.server.yml）
+  make docker-server-up
+
+  # 2. 在各地海外节点（RU / SEA / EU）启动 Agent（deployments/docker-compose.agent.yml）
+  make docker-agent-up
+  ```
+- **本地单机演示（1 Server + 3 模拟 Agent，`deployments/docker-compose.yml`）**：
+  ```bash
+  git clone https://github.com/ChengJiuSu/vantaprobe.git
+  cd vantaprobe
+  make docker-up
+
+  # 国内网络环境（指定镜像源与 GOPROXY，使用 sudo docker-compose）：
+  make docker-up \
+    DOCKER_COMPOSE="sudo docker-compose" \
+    GO_IMAGE=docker.m.daocloud.io/library/golang:1.26-alpine \
+    ALPINE_IMAGE=docker.m.daocloud.io/library/alpine:3.21 \
+    GOPROXY=https://goproxy.cn,direct
+  ```
 
 > 若本机不想使用 Docker，也可以在源码编译后执行 `make dev-cluster` 一键启动本地 Server + RU/SEA/EU 三地模拟 Agent（默认 `Admin Token` 为 `dev-admin`）。
 

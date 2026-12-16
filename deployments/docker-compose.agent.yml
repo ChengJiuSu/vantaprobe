@@ -1,0 +1,33 @@
+# Production Distributed PoP Agent (Agent ONLY)
+# Deploy this on each regional/ISP vantage point (e.g. Moscow, Singapore, Frankfurt).
+# Agents connect OUTBOUND over WebSocket/WSS to SERVER_URL — no inbound firewall ports required.
+#
+# Quick start on each regional VPS:
+#   cp deployments/.env.example deployments/.env   # set SERVER_URL, AGENT_TOKEN, AGENT_ID, AGENT_REGION, AGENT_COUNTRY, AGENT_ASN, AGENT_ISP
+#   make docker-agent-up
+
+services:
+  vantaprobe-agent:
+    image: vantaprobe:local
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.26-alpine}
+        ALPINE_IMAGE: ${ALPINE_IMAGE:-alpine:3.21}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    container_name: ${AGENT_CONTAINER_NAME:-vantaprobe-agent}
+    restart: unless-stopped
+    # Optional: enables native ICMP MTR; without it, MTR gracefully degrades to tcp-fallback.
+    cap_add:
+      - NET_RAW
+    command:
+      - agent
+      - --server=${SERVER_URL:?SERVER_URL is required (e.g. https://probe.example.com)}
+      - --token=${AGENT_TOKEN:?AGENT_TOKEN is required}
+      - --id=${AGENT_ID:-pop-node-1}
+      - --region=${AGENT_REGION:-EU}
+      - --country=${AGENT_COUNTRY:-DE}
+      - --asn=${AGENT_ASN:-0}
+      - --isp=${AGENT_ISP:-Unknown}
+      - --concurrency=${AGENT_CONCURRENCY:-8}

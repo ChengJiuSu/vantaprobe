@@ -20,7 +20,9 @@ GOPROXY        ?= https://proxy.golang.org,direct
 .DEFAULT_GOAL := help
 
 .PHONY: help build build-all test test-race test-cover vet check-boundaries ci \
-        run-server run-agent dev-cluster docker-up docker-down clean
+        run-server run-agent dev-cluster \
+        docker-server-up docker-server-down docker-agent-up docker-agent-down \
+        docker-up docker-down clean
 
 help: ## Show available make targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
@@ -90,7 +92,27 @@ dev-cluster: build ## Run Server + 3 regional PoP Agents (RU/SEA/EU) locally wit
 		echo "Cluster ready! Open $(SERVER_URL) (Admin Token: $(ADMIN_TOKEN)). Press Ctrl+C to stop."; \
 		wait'
 
-docker-up: ## Build image once and launch Server + 3 Regional PoP Agents via Docker Compose
+docker-server-up: ## Build and start ONLY the Control Plane Server via Docker Compose (production)
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml build \
+		--build-arg GO_IMAGE=$(GO_IMAGE) \
+		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
+		--build-arg GOPROXY=$(GOPROXY)
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml up -d
+
+docker-server-down: ## Stop the Docker Compose Control Plane Server
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.server.yml down
+
+docker-agent-up: ## Build and start ONLY a Regional PoP Agent via Docker Compose (configure deployments/.env)
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml build \
+		--build-arg GO_IMAGE=$(GO_IMAGE) \
+		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
+		--build-arg GOPROXY=$(GOPROXY)
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml up -d
+
+docker-agent-down: ## Stop the Docker Compose PoP Agent
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.agent.yml down
+
+docker-up: ## Local demo: build once and launch Server + 3 simulated Agents on one host
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml build \
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg ALPINE_IMAGE=$(ALPINE_IMAGE) \
@@ -98,7 +120,7 @@ docker-up: ## Build image once and launch Server + 3 Regional PoP Agents via Doc
 		vantaprobe-server
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml up
 
-docker-down: ## Stop and remove Docker Compose stack
+docker-down: ## Stop and remove local demo Docker Compose stack
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml down
 
 clean: ## Remove build artifacts and coverage files

@@ -29,3 +29,5 @@ coverage.txt
 *.db-wal
 *.sqlite
 *.mmdb
+.env
+deployments/.env

@@ -1,0 +1,39 @@
+# Production Control Plane (Server ONLY)
+# Deploy this on your central management host (with HTTPS/WSS reverse proxy in front).
+# Deploy remote PoP agents on separate regional hosts using deployments/docker-compose.agent.yml.
+#
+# Quick start:
+#   cp deployments/.env.example deployments/.env   # edit AGENT_TOKEN & ADMIN_TOKEN
+#   make docker-server-up
+
+services:
+  vantaprobe-server:
+    image: vantaprobe:local
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.26-alpine}
+        ALPINE_IMAGE: ${ALPINE_IMAGE:-alpine:3.21}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    container_name: vantaprobe-server
+    restart: unless-stopped
+    ports:
+      - "${LISTEN_PORT:-8080}:8080"
+    volumes:
+      - vantaprobe_data:/data
+      - ../configs:/app/configs:ro
+    command:
+      - server
+      - --listen=:8080
+      - --dsn=/data/vantaprobe.db
+      - --agent-token=${AGENT_TOKEN:-change-me-agent-token}
+      - --admin-token=${ADMIN_TOKEN:-change-me-admin-token}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  vantaprobe_data:
