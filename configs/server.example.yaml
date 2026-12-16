@@ -35,10 +35,15 @@ baseline_window: "30m"
 retention_days: 30
 # Optional directory of YAML/JSON profiles served at GET /api/v1/profiles/{name}.
 profiles_dir: "configs/profiles"
-# Reverse-proxy CIDRs allowed to supply X-Forwarded-For / X-Real-IP (use ["none"] to disable).
+# Reverse-proxy CIDRs allowed to supply X-Forwarded-For / X-Real-IP / CF-Connecting-IP (use ["none"] to disable).
+# Includes loopback + RFC1918/Docker bridge/ULA networks by default; narrow to your exact proxy IP when using auth.mode=proxy.
 trusted_proxies:
   - "127.0.0.1/8"
   - "::1/128"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+  - "fc00::/7"
 # Cap distinct ASN label values in Prometheus /metrics to prevent cardinality explosion.
 metrics_max_asn_labels: 200
 

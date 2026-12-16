@@ -45,10 +45,11 @@ type Server struct {
 	auth           *authManager
 	tickets        *ticketManager
 	dnsEcho        *dnsEchoStore
-	uploadLimiter  *ipRateLimiter
-	probeLimiter   *ipRateLimiter
-	trustedProxies []netip.Prefix
-	bgWG           sync.WaitGroup
+	uploadLimiter       *ipRateLimiter
+	probeLimiter        *ipRateLimiter
+	trustedProxies      []netip.Prefix
+	disableProxyHeaders bool
+	bgWG                sync.WaitGroup
 	logger         *slog.Logger
 	mux            *http.ServeMux
 }
@@ -94,10 +95,11 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 		auth:           newAuthManager(cfg),
 		tickets:        newTicketManager(),
 		dnsEcho:        newDNSEchoStore(cfg.UserDiag.DNSEchoDomain, cfg.UserDiag.DNSEchoAnswerIP, geo, logger),
-		uploadLimiter:  newIPRateLimiter(uploadLimit, time.Minute),
-		probeLimiter:   newIPRateLimiter(probeLimit, time.Minute),
-		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
-		logger:         logger,
+		uploadLimiter:       newIPRateLimiter(uploadLimit, time.Minute),
+		probeLimiter:        newIPRateLimiter(probeLimit, time.Minute),
+		trustedProxies:      parseTrustedProxies(cfg.TrustedProxies),
+		disableProxyHeaders: isProxyTrustDisabled(cfg.TrustedProxies),
+		logger:              logger,
 		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -743,8 +745,8 @@ func collectUniqueCriticalVerdicts(r *model.DiagReport) []string {
 
 func parseTrustedProxies(cidrs []string) []netip.Prefix {
 	if len(cidrs) == 0 {
-		// Default: trust only loopback reverse proxies (Nginx/Caddy/Envoy on same host).
-		cidrs = []string{"127.0.0.1/8", "::1/128"}
+		// Default: trust loopback + RFC1918/Docker bridge/ULA reverse proxies (Nginx/Caddy/Traefik/LB).
+		cidrs = []string{"127.0.0.1/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
 	}
 	var out []netip.Prefix
 	for _, raw := range cidrs {
@@ -784,22 +786,120 @@ func (s *Server) isTrustedProxy(remoteIP string) bool {
 	return false
 }
 
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isProxyTrustDisabled(cidrs []string) bool {
+	if len(cidrs) == 0 {
+		return false
+	}
+	for _, raw := range cidrs {
+		if strings.EqualFold(strings.TrimSpace(raw), "none") {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateOrLocalIP(ipStr string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || cgnatPrefix.Contains(addr)
+}
+
+func (s *Server) isForwardingProxy(ipStr string) bool {
+	if s.disableProxyHeaders {
+		return false
+	}
+	return s.isTrustedProxy(ipStr)
+}
+
+func parseValidIPToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	tok = strings.Trim(tok, `"`)
+	if tok == "" {
+		return ""
+	}
+	// Handle [ipv6]:port or ipv4:port if present.
+	if host, _, err := net.SplitHostPort(tok); err == nil {
+		tok = host
+	}
+	tok = strings.Trim(tok, "[]")
+	if addr, err := netip.ParseAddr(tok); err == nil {
+		return addr.Unmap().String()
+	}
+	return ""
+}
+
+func parseForwardedForHeader(hdr string) string {
+	// RFC 7239: Forwarded: for=192.0.2.60;proto=https;by=203.0.113.43
+	for _, entry := range strings.Split(hdr, ",") {
+		for _, param := range strings.Split(entry, ";") {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "for") {
+				if ip := parseValidIPToken(kv[1]); ip != "" {
+					return ip
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) extractClientIP(r *http.Request) string {
 	remoteIP := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		remoteIP = host
 	}
-	if s.isTrustedProxy(remoteIP) {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
-			if first := strings.TrimSpace(parts[0]); first != "" {
-				return first
-			}
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
+	if parsed := parseValidIPToken(remoteIP); parsed != "" {
+		remoteIP = parsed
+	}
+
+	if !s.isForwardingProxy(remoteIP) {
+		return remoteIP
+	}
+
+	// 1. Cloudflare real client IP (only trust when CF-Ray indicates Cloudflare edge in front of our proxy).
+	if strings.TrimSpace(r.Header.Get("CF-Ray")) != "" {
+		if ip := parseValidIPToken(r.Header.Get("CF-Connecting-IP")); ip != "" {
+			return ip
 		}
 	}
+
+	// 2. X-Forwarded-For: walk right-to-left skipping trusted/private proxy hops so multi-hop
+	//    Docker/LB/Nginx chains yield the real public client IP and resist left-side spoofing.
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		var fallbackIP string
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := parseValidIPToken(parts[i])
+			if ip == "" {
+				continue
+			}
+			fallbackIP = ip
+			if !s.isForwardingProxy(ip) {
+				return ip
+			}
+		}
+		if fallbackIP != "" {
+			return fallbackIP
+		}
+	}
+
+	// 3. Single-IP proxy headers (Nginx X-Real-IP, True-Client-IP, CF-Connecting-IP, RFC 7239 Forwarded).
+	for _, hdr := range []string{"X-Real-IP", "True-Client-IP", "CF-Connecting-IP"} {
+		if ip := parseValidIPToken(r.Header.Get(hdr)); ip != "" {
+			return ip
+		}
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("Forwarded")); fwd != "" {
+		if ip := parseForwardedForHeader(fwd); ip != "" {
+			return ip
+		}
+	}
+
 	return remoteIP
 }
 

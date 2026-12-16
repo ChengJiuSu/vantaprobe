@@ -33,6 +33,7 @@ type EchoResponse struct {
 	ClientIP     string `json:"client_ip"`
 	ClientIPAnon string `json:"client_ip_anon"`
 	IPVersion    string `json:"ip_version"` // "ipv4", "ipv6", or "unknown"
+	IsPrivateIP  bool   `json:"is_private_ip,omitempty"`
 	Country      string `json:"country,omitempty"`
 	ASN          uint   `json:"asn,omitempty"`
 	ISP          string `json:"isp,omitempty"`
@@ -106,6 +107,7 @@ func (s *Server) handleEcho(w http.ResponseWriter, r *http.Request) {
 		ClientIP:     clientIP,
 		ClientIPAnon: AnonymizeIP(clientIP),
 		IPVersion:    ipVer,
+		IsPrivateIP:  isPrivateOrLocalIP(clientIP),
 		Country:      country,
 		ASN:          asn,
 		ISP:          isp,

@@ -307,3 +307,126 @@ func TestTicketsRateLimitOfflineImportAndAnonymization(t *testing.T) {
 		t.Fatalf("expected 429 on rate limit exceeded, got %d", r3.StatusCode)
 	}
 }
+
+func TestExtractClientIP_DockerProxyCloudflareAndSpoofProtection(t *testing.T) {
+	store, err := storage.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.DefaultServerConfig()
+	srv := New(cfg, store, nil, nil)
+
+	tests := []struct {
+		name       string
+		remoteAddr string
+		headers    map[string]string
+		wantIP     string
+		wantPriv   bool
+	}{
+		{
+			name:       "docker bridge with X-Forwarded-For",
+			remoteAddr: "172.22.0.1:54321",
+			headers:    map[string]string{"X-Forwarded-For": "198.51.100.77"},
+			wantIP:     "198.51.100.77",
+			wantPriv:   false,
+		},
+		{
+			name:       "docker bridge multi-hop skips private LB IP",
+			remoteAddr: "172.22.0.1:54321",
+			headers:    map[string]string{"X-Forwarded-For": "198.51.100.77, 10.0.1.8"},
+			wantIP:     "198.51.100.77",
+			wantPriv:   false,
+		},
+		{
+			name:       "docker bridge with X-Real-IP only",
+			remoteAddr: "172.22.0.1:54321",
+			headers:    map[string]string{"X-Real-IP": "203.0.113.55"},
+			wantIP:     "203.0.113.55",
+			wantPriv:   false,
+		},
+		{
+			name:       "cloudflare behind nginx/docker uses CF-Connecting-IP",
+			remoteAddr: "172.22.0.1:54321",
+			headers: map[string]string{
+				"CF-Ray":           "8abc1234-FRA",
+				"CF-Connecting-IP": "198.51.100.99",
+				"X-Forwarded-For":  "198.51.100.99, 172.70.1.2",
+			},
+			wantIP:   "198.51.100.99",
+			wantPriv: false,
+		},
+		{
+			name:       "docker bridge missing proxy headers flags private IP",
+			remoteAddr: "172.22.0.1:54321",
+			headers:    nil,
+			wantIP:     "172.22.0.1",
+			wantPriv:   true,
+		},
+		{
+			name:       "direct untrusted public client cannot spoof XFF",
+			remoteAddr: "203.0.113.9:44321",
+			headers:    map[string]string{"X-Forwarded-For": "8.8.8.8", "X-Real-IP": "1.1.1.1"},
+			wantIP:     "203.0.113.9",
+			wantPriv:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/echo", nil)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rec.Code)
+			}
+			var echo EchoResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &echo); err != nil {
+				t.Fatal(err)
+			}
+			if echo.ClientIP != tc.wantIP || echo.IsPrivateIP != tc.wantPriv {
+				t.Fatalf("got ip=%q priv=%v, want ip=%q priv=%v", echo.ClientIP, echo.IsPrivateIP, tc.wantIP, tc.wantPriv)
+			}
+		})
+	}
+
+	// Verify explicit trusted_proxies: ["none"] disables all forwarded IP headers.
+	cfgNone := config.DefaultServerConfig()
+	cfgNone.TrustedProxies = []string{"none"}
+	srvNone := New(cfgNone, store, nil, nil)
+	reqNone := httptest.NewRequest(http.MethodGet, "/api/v1/echo", nil)
+	reqNone.RemoteAddr = "172.22.0.1:54321"
+	reqNone.Header.Set("X-Forwarded-For", "198.51.100.77")
+	recNone := httptest.NewRecorder()
+	srvNone.Handler().ServeHTTP(recNone, reqNone)
+	var echoNone EchoResponse
+	_ = json.Unmarshal(recNone.Body.Bytes(), &echoNone)
+	if echoNone.ClientIP != "172.22.0.1" || !echoNone.IsPrivateIP {
+		t.Fatalf("expected trusted_proxies=[none] to ignore XFF, got %+v", echoNone)
+	}
+
+	// Verify DEGRADED report with all targets healthy classifies as HEALTHY (not NO_BASELINE).
+	degradedAllTargetsOK := &model.DiagReport{
+		ReportID:      "VP-DEG-OK-1",
+		OverallStatus: "DEGRADED",
+		Results: []model.TargetDiagResult{
+			{
+				Target:  model.DiagTarget{Name: "edge", Host: "edge.example.com"},
+				HTTP:    &model.ProbeResult{Protocol: "http", Success: true},
+				Healthy: true,
+			},
+		},
+	}
+	diff, err := ComputeBaselineDiff(context.Background(), store, degradedAllTargetsOK, "DE", 3320, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Scope != ScopeHealthy {
+		t.Fatalf("expected ScopeHealthy when all targets succeeded, got %+v", diff)
+	}
+}

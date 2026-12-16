@@ -81,6 +81,7 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 	peerPool := loadRecentPeerReports(ctx, store, report.ReportID, since)
 
 	var (
+		failingTargets   int
 		hasOriginOutage  bool
 		hasISPOutage     bool
 		hasLocalIsolated bool
@@ -99,6 +100,7 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 			})
 			continue
 		}
+		failingTargets++
 
 		protos := failingProtocolsForTarget(r)
 		if len(protos) == 0 {
@@ -208,6 +210,10 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 	}
 
 	switch {
+	case failingTargets == 0 && len(report.Results) > 0:
+		diff.Scope = ScopeHealthy
+		diff.BaselineSource = "none"
+		diff.Summary = "All target endpoint probes succeeded (non-critical client-side warning only)."
 	case hasOriginOutage:
 		diff.Scope = ScopeOriginOrCDNOutage
 		diff.Summary = fmt.Sprintf("Multi-region baselines (%s) are also failing on the affected protocol -> likely origin or CDN edge outage.", diff.BaselineSource)

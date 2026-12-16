@@ -109,7 +109,7 @@ func DefaultServerConfig() *ServerConfig {
 		AnonymizeClientIP:   &anon,
 		BaselineWindow:      "30m",
 		RetentionDays:       30,
-		TrustedProxies:      []string{"127.0.0.1/8", "::1/128"},
+		TrustedProxies:      []string{"127.0.0.1/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"},
 		MetricsMaxASNLabels: 200,
 		Auth: AuthConfig{
 			Mode:       "auto",

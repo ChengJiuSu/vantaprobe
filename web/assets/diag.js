@@ -426,6 +426,7 @@
     const rt = findResourceTiming(fullURL);
     let dnsMS = 0, tcpMS = 0, tlsMS = 0, ttfbMS = 0, proto = '';
     let timingRestricted = false;
+    let connReused = false;
     if (rt) {
       proto = rt.nextHopProtocol || '';
       if (rt.domainLookupEnd > rt.domainLookupStart) dnsMS = round2(rt.domainLookupEnd - rt.domainLookupStart);
@@ -436,6 +437,8 @@
         } else {
           tcpMS = round2(rt.connectEnd - rt.connectStart);
         }
+      } else if (rt.responseStart > 0 && rt.connectEnd === rt.connectStart) {
+        connReused = true;
       }
       if (rt.responseStart > rt.requestStart) ttfbMS = round2(rt.responseStart - rt.requestStart);
       if (!isSameOrigin && rt.responseStart === 0 && rt.connectEnd === 0) {
@@ -522,7 +525,7 @@
       },
       verdicts,
       healthy: ok,
-      _ui: { timingRestricted, proto, dnsMS, tcpMS, tlsMS, ttfbMS, totalMS, statusCode },
+      _ui: { timingRestricted, connReused, proto, dnsMS, tcpMS, tlsMS, ttfbMS, totalMS, statusCode },
     };
   }
 
@@ -531,7 +534,12 @@
     const stBadge = res.healthy
       ? `<span class="badge b-ok">${res._ui.statusCode || 'OK'}</span>`
       : `<span class="badge b-crit">${res._ui.statusCode || res.http.error_code || 'FAIL'}</span>`;
-    const fmt = (v) => (res._ui.timingRestricted && v === 0 ? '<span style="color:var(--muted)">TAO*</span>' : `${v}`);
+    const fmtStage = (v) => {
+      if (res._ui.timingRestricted && v === 0) return '<span style="color:var(--muted)" title="Cross-origin lacks Timing-Allow-Origin">TAO*</span>';
+      if (res._ui.connReused && v === 0) return '<span style="color:var(--muted)" title="Keep-Alive connection reused">reused</span>';
+      return `${v}`;
+    };
+    const fmtTTFB = (v) => (res._ui.timingRestricted && v === 0 ? '<span style="color:var(--muted)">TAO*</span>' : `${v}`);
     const total = Math.max(res._ui.totalMS, 1);
     const pDNS = Math.min(100, (res._ui.dnsMS / total) * 100);
     const pTCP = Math.min(100, (res._ui.tcpMS / total) * 100);
@@ -542,10 +550,10 @@
       <td><strong>${escapeHtml(res.target.name)}</strong><div class="mono" style="font-size:11px;color:var(--muted)">${escapeHtml(res.target.host)}</div></td>
       <td>${stBadge}</td>
       <td class="mono">${escapeHtml(res._ui.proto || '-')}</td>
-      <td class="mono">${fmt(res._ui.dnsMS)}</td>
-      <td class="mono">${fmt(res._ui.tcpMS)}</td>
-      <td class="mono">${fmt(res._ui.tlsMS)}</td>
-      <td class="mono">${fmt(res._ui.ttfbMS)}</td>
+      <td class="mono">${fmtStage(res._ui.dnsMS)}</td>
+      <td class="mono">${fmtStage(res._ui.tcpMS)}</td>
+      <td class="mono">${fmtStage(res._ui.tlsMS)}</td>
+      <td class="mono">${fmtTTFB(res._ui.ttfbMS)}</td>
       <td class="mono"><strong>${res._ui.totalMS}</strong></td>
       <td>
         <div class="timing-bar" title="DNS ${res._ui.dnsMS}ms | TCP ${res._ui.tcpMS}ms | TLS ${res._ui.tlsMS}ms | TTFB ${res._ui.ttfbMS}ms">
@@ -630,13 +638,14 @@
     const v4Echo = diagConfig.ipv4_echo_url ? await fetchEcho(diagConfig.ipv4_echo_url) : null;
     const v6Echo = diagConfig.ipv6_echo_url ? await fetchEcho(diagConfig.ipv6_echo_url) : null;
 
-    let publicV4 = '', publicV6 = '', preferred = '', country = '', isp = '', asn = 0, clockOffsetMS = 0;
+    let publicV4 = '', publicV6 = '', preferred = '', country = '', isp = '', asn = 0, clockOffsetMS = 0, isPrivateIP = false;
     if (primaryEcho.ok && primaryEcho.data) {
       const d = primaryEcho.data;
       preferred = d.ip_version || '';
       country = d.country || '';
       asn = d.asn || 0;
       isp = d.isp || '';
+      isPrivateIP = !!d.is_private_ip;
       if (d.ip_version === 'ipv4') publicV4 = d.client_ip || '';
       if (d.ip_version === 'ipv6') publicV6 = d.client_ip || '';
       if (d.server_time_ms) clockOffsetMS = primaryEcho.clientMidMS - d.server_time_ms;
@@ -647,7 +656,10 @@
     const tz = Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
     const netType = detectNetworkType();
 
-    $('ctxIP').textContent = publicV4 || publicV6 || 'Unavailable';
+    const ipText = publicV4 || publicV6 || 'Unavailable';
+    $('ctxIP').innerHTML = isPrivateIP
+      ? `${escapeHtml(ipText)} <span style="font-size:11px;color:var(--warn);font-weight:400;">(LAN/Proxy IP — check reverse proxy X-Forwarded-For / X-Real-IP)</span>`
+      : escapeHtml(ipText);
     $('ctxISP').textContent = [country || 'N/A', asn ? `AS${asn}` : '', isp].filter(Boolean).join(' · ') || '-';
     $('ctxStack').textContent = `v4=${publicV4 ? 'OK' : (v4Echo ? 'FAIL' : '-')} | v6=${publicV6 ? 'OK' : (v6Echo ? 'FAIL' : '-')} (${preferred || '-'})`;
     $('ctxClock').textContent = `${clockOffsetMS >= 0 ? '+' : ''}${clockOffsetMS}ms · ${netType}`;
@@ -823,9 +835,7 @@
         a.href = up.data.share_path;
         a.target = '_blank';
         a.rel = 'noopener';
-        a.className = 'pill active';
-        a.style.textDecoration = 'none';
-        a.style.padding = '6px 12px';
+        a.style.cssText = 'display:inline-block;background:var(--accent);color:#fff;font-weight:600;font-size:13px;border-radius:999px;text-decoration:none;padding:6px 14px;';
         a.textContent = t('openShare');
         actions.appendChild(a);
       }
