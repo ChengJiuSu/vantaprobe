@@ -1,6 +1,11 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS builder
+ARG GO_IMAGE=golang:1.26-alpine
+ARG ALPINE_IMAGE=alpine:3.21
+
+FROM ${GO_IMAGE} AS builder
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -9,7 +14,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/vantaprobe ./cmd/vantaprobe
 
-FROM alpine:3.21
+FROM ${ALPINE_IMAGE}
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H vantaprobe
 WORKDIR /app
 COPY --from=builder /out/vantaprobe /usr/local/bin/vantaprobe

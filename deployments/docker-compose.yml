@@ -1,8 +1,13 @@
 services:
   vantaprobe-server:
+    image: vantaprobe:local
     build:
       context: ..
       dockerfile: deployments/Dockerfile
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.26-alpine}
+        ALPINE_IMAGE: ${ALPINE_IMAGE:-alpine:3.21}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     container_name: vantaprobe-server
     ports:
       - "8080:8080"
@@ -16,9 +21,7 @@ services:
       - --admin-token=dev-admin-token
 
   agent-ru-mow:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile
+    image: vantaprobe:local
     depends_on:
       - vantaprobe-server
     command:
@@ -29,9 +32,7 @@ services:
       - --tags=region=RU,country=RU,asn=12389,isp=Rostelecom
 
   agent-sea-sg:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile
+    image: vantaprobe:local
     depends_on:
       - vantaprobe-server
     command:
@@ -42,9 +43,7 @@ services:
       - --tags=region=SEA,country=SG,asn=7473,isp=Singtel
 
   agent-eu-fra:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile
+    image: vantaprobe:local
     depends_on:
       - vantaprobe-server
     command:

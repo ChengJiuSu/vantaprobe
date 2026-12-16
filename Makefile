@@ -12,11 +12,12 @@ AGENT_TOKEN  ?= dev-agent
 ADMIN_TOKEN  ?= dev-admin
 AGENT_ID     ?= pop-ru-mow-1
 AGENT_TAGS   ?= region=RU,country=RU,asn=12389,isp=Rostelecom
+DOCKER_COMPOSE ?= docker compose
 
 .DEFAULT_GOAL := help
 
 .PHONY: help build build-all test test-race test-cover vet check-boundaries ci \
-        run-server run-agent docker-up docker-down clean
+        run-server run-agent dev-cluster docker-up docker-down clean
 
 help: ## Show available make targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
@@ -71,11 +72,26 @@ run-agent: build ## Build and start a sample PoP agent connecting to SERVER_URL
 		--id $(AGENT_ID) \
 		--tags "$(AGENT_TAGS)"
 
-docker-up: ## Launch Server + 3 Regional PoP Agents via Docker Compose
-	docker compose -f deployments/docker-compose.yml up --build
+dev-cluster: build ## Run Server + 3 regional PoP Agents (RU/SEA/EU) locally without Docker (Ctrl+C to stop)
+	@echo "Starting local VantaProbe cluster on $(SERVER_URL) (Admin Token: $(ADMIN_TOKEN))"
+	@bash -c '\
+		set -e; \
+		PIDS=(); \
+		cleanup() { echo ""; echo "Stopping local VantaProbe cluster..."; for p in "$${PIDS[@]}"; do kill "$$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }; \
+		trap cleanup INT TERM EXIT; \
+		./$(BIN_DIR)/$(BINARY) server --listen $(SERVER_ADDR) --agent-token $(AGENT_TOKEN) --admin-token $(ADMIN_TOKEN) & PIDS+=($$!); \
+		sleep 1; \
+		./$(BIN_DIR)/$(BINARY) agent --server $(SERVER_URL) --token $(AGENT_TOKEN) --id pop-ru-mow-1 --tags "region=RU,country=RU,asn=12389,isp=Rostelecom" & PIDS+=($$!); \
+		./$(BIN_DIR)/$(BINARY) agent --server $(SERVER_URL) --token $(AGENT_TOKEN) --id pop-sea-sg-1 --tags "region=SEA,country=SG,asn=7473,isp=Singtel" & PIDS+=($$!); \
+		./$(BIN_DIR)/$(BINARY) agent --server $(SERVER_URL) --token $(AGENT_TOKEN) --id pop-eu-fra-1 --tags "region=EU,country=DE,asn=3320,isp=DTAG" & PIDS+=($$!); \
+		echo "Cluster ready! Open $(SERVER_URL) (Admin Token: $(ADMIN_TOKEN)). Press Ctrl+C to stop."; \
+		wait'
+
+docker-up: ## Launch Server + 3 Regional PoP Agents via Docker Compose (single shared build)
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml up --build
 
 docker-down: ## Stop and remove Docker Compose stack
-	docker compose -f deployments/docker-compose.yml down
+	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml down
 
 clean: ## Remove build artifacts and coverage files
 	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out
