@@ -117,6 +117,24 @@ var translations = map[Lang]map[model.VerdictCode]localizedCopy{
 				"排查游戏登录网关服务健康状态、上游超时配置及 CDN 回源链路",
 			},
 		},
+		model.VerdictClockSkewTLSRisk: {
+			SummaryTemplate: "客户端系统时钟偏差过大（%s），可能导致 HTTPS/TLS 证书校验失败",
+			Recommendations: []string{
+				"开启操作系统自动同步网络时间（NTP）后重试",
+			},
+		},
+		model.VerdictLDNSEgressMismatch: {
+			SummaryTemplate: "检测到本地 DNS 出口与公网出口不匹配（%s），可能导致 CDN 调度跨区绕路",
+			Recommendations: []string{
+				"建议将本地 DNS 恢复为运营商默认 DNS 或支持 ECS 的本地低延迟 DNS",
+			},
+		},
+		model.VerdictLocalProxyOrVPN: {
+			SummaryTemplate: "检测到客户端存在本地代理或 VPN 虚拟网卡（%s），实际流量可能绕行非运营商直连路径",
+			Recommendations: []string{
+				"如遇地区误判或高延迟，建议临时关闭代理/VPN 后重新检测对比",
+			},
+		},
 		model.VerdictUnknownFailure: {
 			SummaryTemplate: "访问 %s 出现未归类的网络异常",
 			Recommendations: []string{
@@ -219,6 +237,24 @@ var translations = map[Lang]map[model.VerdictCode]localizedCopy{
 				"Проверьте состояние шлюза авторизации и связь между CDN и origin-сервером",
 			},
 		},
+		model.VerdictClockSkewTLSRisk: {
+			SummaryTemplate: "Обнаружен сильный сдвиг системных часов (%s), возможны ошибки проверки TLS-сертификата",
+			Recommendations: []string{
+				"Включите автоматическую синхронизацию времени (NTP) в системе и повторите проверку",
+			},
+		},
+		model.VerdictLDNSEgressMismatch: {
+			SummaryTemplate: "Выходной DNS-резолвер не совпадает с внешней сетью игрока (%s), возможна неоптимальная маршрутизация CDN",
+			Recommendations: []string{
+				"Используйте DNS провайдера или локальный резолвер с поддержкой ECS",
+			},
+		},
+		model.VerdictLocalProxyOrVPN: {
+			SummaryTemplate: "На устройстве обнаружен локальный прокси или VPN-интерфейс (%s)",
+			Recommendations: []string{
+				"При геоблокировке или высокой задержке повторите проверку с отключенным VPN/прокси",
+			},
+		},
 		model.VerdictUnknownFailure: {
 			SummaryTemplate: "Неизвестная сетевая ошибка при доступе к %s",
 			Recommendations: []string{
@@ -238,6 +274,17 @@ func LocalizeReport(report *model.DiagReport, lang string) {
 	dict, ok := translations[l]
 	if !ok {
 		return // Default "en" copy is already populated by Analyze().
+	}
+	for i := range report.ClientVerdicts {
+		v := &report.ClientVerdicts[i]
+		if cp, found := dict[v.Code]; found {
+			if cp.SummaryTemplate != "" {
+				v.Summary = fmt.Sprintf(cp.SummaryTemplate, report.Client.OS)
+			}
+			if len(cp.Recommendations) > 0 {
+				v.Recommendations = append([]string(nil), cp.Recommendations...)
+			}
+		}
 	}
 	for i := range report.Results {
 		host := report.Results[i].Target.Host

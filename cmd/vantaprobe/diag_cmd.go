@@ -23,16 +23,22 @@ import (
 
 func newDiagCmd() *cobra.Command {
 	var (
-		profilePath string
-		serverURL   string
-		outPath     string
-		htmlOutPath string
-		uploadURL   string
-		lang        string
-		jsonOutput  bool
-		concurrency int
-		geoipASN    string
-		geoipCity   string
+		profilePath    string
+		serverURL      string
+		outPath        string
+		htmlOutPath    string
+		uploadURL      string
+		fallbackUpload string
+		echoURL        string
+		ticketID       string
+		sourceTag      string
+		cooldown       time.Duration
+		stateFile      string
+		lang           string
+		jsonOutput     bool
+		concurrency    int
+		geoipASN       string
+		geoipCity      string
 	)
 
 	cmd := &cobra.Command{
@@ -40,13 +46,29 @@ func newDiagCmd() *cobra.Command {
 		Short: "Run a multi-layer diagnostic suite and classify root causes",
 		Example: `  vantaprobe diag --profile configs/profiles/game-login-global.yaml
   vantaprobe diag -p configs/profiles/ru-dpi-check.yaml -o report.json --html report.html
-  vantaprobe diag --server http://vp-server:8080 --profile ru-dpi-check --upload http://vp-server:8080`,
+  vantaprobe diag --server https://diag.example.com --profile quick-auto-diag --upload https://diag.example.com --fallback-upload https://backup-diag.example.net --ticket VP-TKT-XXXX`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if profilePath == "" {
 				return fmt.Errorf("--profile is required")
 			}
 
-			profile, err := loadLocalOrRemoteProfile(context.Background(), profilePath, serverURL, uploadURL)
+			if cooldown > 0 {
+				skip, err := checkDiagCooldown(stateFile, cooldown)
+				if err == nil && skip {
+					if !jsonOutput {
+						fmt.Fprintf(os.Stderr, "vantaprobe: skipped due to active auto-diag cooldown (%s)\n", cooldown)
+					}
+					return nil
+				}
+			}
+
+			uploadTargets := collectUploadURLs(uploadURL, fallbackUpload)
+			primaryUpload := ""
+			if len(uploadTargets) > 0 {
+				primaryUpload = uploadTargets[0]
+			}
+
+			profile, err := loadLocalOrRemoteProfile(context.Background(), profilePath, serverURL, primaryUpload)
 			if err != nil {
 				return err
 			}
@@ -57,7 +79,21 @@ func newDiagCmd() *cobra.Command {
 			}
 			defer geoReader.Close()
 
+			resolvedEcho := strings.TrimSpace(echoURL)
+			if resolvedEcho == "" {
+				if strings.TrimSpace(serverURL) != "" {
+					resolvedEcho = serverURL
+				} else if primaryUpload != "" {
+					resolvedEcho = primaryUpload
+				}
+			}
+
 			runner := diagnose.NewRunner(builtin.NewRegistryWithGeo(geoReader))
+			runner.ClientOptions = diagnose.ClientContextOptions{
+				Source:   sourceTag,
+				TicketID: ticketID,
+				EchoURL:  resolvedEcho,
+			}
 			if concurrency > 0 {
 				runner.Concurrency = concurrency
 			}
@@ -65,6 +101,9 @@ func newDiagCmd() *cobra.Command {
 			report, err := runner.RunProfile(context.Background(), profile)
 			if err != nil {
 				return err
+			}
+			if cooldown > 0 {
+				_ = touchDiagCooldown(stateFile)
 			}
 			if lang != "" && !strings.EqualFold(lang, "en") {
 				diagnose.LocalizeReport(report, lang)
@@ -81,12 +120,14 @@ func newDiagCmd() *cobra.Command {
 			}
 
 			var uploadResp *server.UploadReportResponse
-			if uploadURL != "" {
-				uResp, uErr := uploadDiagReport(context.Background(), uploadURL, report)
+			var usedUploadURL string
+			if len(uploadTargets) > 0 {
+				uResp, usedURL, uErr := uploadDiagReportWithFallback(context.Background(), uploadTargets, ticketID, report)
 				if uErr != nil {
-					fmt.Fprintf(os.Stderr, "warning: report upload failed: %v\n", uErr)
+					fmt.Fprintf(os.Stderr, "warning: report upload failed across %d endpoint(s): %v\n", len(uploadTargets), uErr)
 				} else {
 					uploadResp = uResp
+					usedUploadURL = usedURL
 				}
 			}
 
@@ -117,7 +158,7 @@ func newDiagCmd() *cobra.Command {
 				return enc.Encode(report)
 			}
 
-			printDiagReport(report, outPath, htmlOutPath, uploadURL, uploadResp)
+			printDiagReport(report, outPath, htmlOutPath, usedUploadURL, uploadResp)
 			if report.OverallStatus == "CRITICAL" {
 				os.Exit(2)
 			}
@@ -130,7 +171,13 @@ func newDiagCmd() *cobra.Command {
 	f.StringVar(&serverURL, "server", "", "VantaProbe server base URL to fetch remote diagnostic profiles (e.g. http://server:8080)")
 	f.StringVarP(&outPath, "out", "o", "", "Write full structured JSON diagnostic bundle to file")
 	f.StringVar(&htmlOutPath, "html", "", "Write standalone offline HTML diagnostic report to file")
-	f.StringVar(&uploadURL, "upload", "", "Upload report to a VantaProbe server (e.g. http://server:8080) for baseline diff")
+	f.StringVar(&uploadURL, "upload", "", "Upload report to VantaProbe server(s), comma-separated for fallback (e.g. https://diag.a.com,https://diag.b.net)")
+	f.StringVar(&fallbackUpload, "fallback-upload", "", "Additional comma-separated fallback collector URLs if primary --upload fails")
+	f.StringVar(&echoURL, "echo", "", "Optional VantaProbe Echo endpoint/base URL to collect public IP & clock offset (defaults to --server/--upload)")
+	f.StringVar(&ticketID, "ticket", "", "Optional support diagnostic ticket ID (e.g. VP-TKT-...) bound to the upload")
+	f.StringVar(&sourceTag, "source", "cli", "Diagnostic trigger source label: cli, auto-diag, sdk")
+	f.DurationVar(&cooldown, "cooldown", 0, "Optional minimum cooldown between silent auto-diag runs (e.g. 30m)")
+	f.StringVar(&stateFile, "state-file", "", "Optional cooldown timestamp file path (defaults to temp dir when --cooldown is set)")
 	f.StringVar(&lang, "lang", "en", "Diagnostic output language: en, zh, ru")
 	f.BoolVar(&jsonOutput, "json", false, "Print full JSON diagnostic report to stdout")
 	f.IntVar(&concurrency, "concurrency", 4, "Maximum targets to probe concurrently")
@@ -183,8 +230,17 @@ func printDiagReport(r *model.DiagReport, outPath, htmlOutPath, uploadURL string
 	fmt.Printf("VantaProbe Diagnostic Report  |  ID: %s\n", r.ReportID)
 	fmt.Printf("Profile: %s  |  Region: %s  |  Status: %s  |  Duration: %.1fms\n",
 		r.ProfileName, fallbackStr(r.Region, "GLOBAL"), r.OverallStatus, r.DurationMS)
-	fmt.Printf("Client: %s/%s  |  IPv4=%v IPv6=%v  |  DNS=%s\n",
-		r.Client.OS, r.Client.Arch, r.Client.HasIPv4, r.Client.HasIPv6, r.Client.LocalResolver)
+	fmt.Printf("Client: %s/%s (%s)  |  IPv4=%v IPv6=%v  |  DNS=%s\n",
+		r.Client.OS, r.Client.Arch, fallbackStr(r.Client.Source, "cli"), r.Client.HasIPv4, r.Client.HasIPv6, r.Client.LocalResolver)
+	if r.Client.PublicIPv4 != "" || r.Client.PublicIPv6 != "" || r.Client.ClockOffsetMS != 0 || r.Client.ProxyDetected || r.Client.VPNDetected {
+		fmt.Printf("Network: PubV4=%s  PubV6=%s  ClockOffset=%dms  Proxy=%v  VPN=%v\n",
+			fallbackStr(r.Client.PublicIPv4, "-"),
+			fallbackStr(r.Client.PublicIPv6, "-"),
+			r.Client.ClockOffsetMS,
+			r.Client.ProxyDetected,
+			r.Client.VPNDetected,
+		)
+	}
 	fmt.Printf("=================================================================\n\n")
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -208,6 +264,20 @@ func printDiagReport(r *model.DiagReport, outPath, htmlOutPath, uploadURL string
 	}
 	_ = tw.Flush()
 	fmt.Println()
+
+	// Print client-environment verdicts if any.
+	for _, v := range r.ClientVerdicts {
+		fmt.Printf("[%s] Client Environment -> %s (confidence: %.0f%%)\n",
+			strings.ToUpper(string(v.Severity)), v.Code, v.Confidence*100)
+		fmt.Printf("  Summary: %s\n", v.Summary)
+		for _, ev := range v.Evidence {
+			fmt.Printf("  Evidence: %s\n", ev)
+		}
+		for _, rec := range v.Recommendations {
+			fmt.Printf("  Action:   %s\n", rec)
+		}
+		fmt.Println()
+	}
 
 	// Print detailed verdicts for any non-healthy target.
 	for _, res := range r.Results {
@@ -246,7 +316,34 @@ func printDiagReport(r *model.DiagReport, outPath, htmlOutPath, uploadURL string
 	}
 }
 
-func uploadDiagReport(ctx context.Context, baseURL string, report *model.DiagReport) (*server.UploadReportResponse, error) {
+func collectUploadURLs(primary, fallback string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, raw := range []string{primary, fallback} {
+		for _, part := range strings.Split(raw, ",") {
+			u := strings.TrimSpace(part)
+			if u != "" && !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
+func uploadDiagReportWithFallback(ctx context.Context, urls []string, ticketID string, report *model.DiagReport) (*server.UploadReportResponse, string, error) {
+	var lastErr error
+	for _, u := range urls {
+		resp, err := uploadDiagReport(ctx, u, ticketID, report)
+		if err == nil {
+			return resp, u, nil
+		}
+		lastErr = fmt.Errorf("%s: %w", u, err)
+	}
+	return nil, "", lastErr
+}
+
+func uploadDiagReport(ctx context.Context, baseURL, ticketID string, report *model.DiagReport) (*server.UploadReportResponse, error) {
 	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if !strings.HasSuffix(endpoint, "/api/v1/reports") {
 		endpoint += "/api/v1/reports"
@@ -264,6 +361,9 @@ func uploadDiagReport(ctx context.Context, baseURL string, report *model.DiagRep
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "VantaProbe-CLI/"+appVersion)
+	if strings.TrimSpace(ticketID) != "" {
+		req.Header.Set("X-VantaProbe-Ticket", strings.TrimSpace(ticketID))
+	}
 
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
@@ -279,6 +379,26 @@ func uploadDiagReport(ctx context.Context, baseURL string, report *model.DiagRep
 		return nil, err
 	}
 	return &out, nil
+}
+
+func defaultCooldownStateFile(custom string) string {
+	if strings.TrimSpace(custom) != "" {
+		return custom
+	}
+	return os.TempDir() + string(os.PathSeparator) + "vantaprobe-autodiag.stamp"
+}
+
+func checkDiagCooldown(stateFile string, cooldown time.Duration) (bool, error) {
+	st, err := os.Stat(defaultCooldownStateFile(stateFile))
+	if err != nil {
+		return false, err
+	}
+	return time.Since(st.ModTime()) < cooldown, nil
+}
+
+func touchDiagCooldown(stateFile string) error {
+	path := defaultCooldownStateFile(stateFile)
+	return os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
 func shortProbeCell(p *model.ProbeResult) string {

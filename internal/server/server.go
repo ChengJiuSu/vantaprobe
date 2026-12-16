@@ -43,6 +43,10 @@ type Server struct {
 	metrics        *Metrics
 	hmCache        *heatmapCache
 	auth           *authManager
+	tickets        *ticketManager
+	dnsEcho        *dnsEchoStore
+	uploadLimiter  *ipRateLimiter
+	probeLimiter   *ipRateLimiter
 	trustedProxies []netip.Prefix
 	bgWG           sync.WaitGroup
 	logger         *slog.Logger
@@ -68,6 +72,15 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 	hub.SetProbeObserver(probeMonitor.Observe)
 	sched := NewScheduler(hub, cfg.ScheduledTasks, logger)
 
+	uploadLimit := cfg.UserDiag.UploadRateLimitPerMin
+	if uploadLimit <= 0 {
+		uploadLimit = 30
+	}
+	probeLimit := uploadLimit * 6
+	if probeLimit < 120 {
+		probeLimit = 120
+	}
+
 	s := &Server{
 		cfg:            cfg,
 		store:          store,
@@ -79,6 +92,10 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 		metrics:        metrics,
 		hmCache:        newHeatmapCache(5 * time.Second),
 		auth:           newAuthManager(cfg),
+		tickets:        newTicketManager(),
+		dnsEcho:        newDNSEchoStore(cfg.UserDiag.DNSEchoDomain, cfg.UserDiag.DNSEchoAnswerIP, geo, logger),
+		uploadLimiter:  newIPRateLimiter(uploadLimit, time.Minute),
+		probeLimiter:   newIPRateLimiter(probeLimit, time.Minute),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
 		logger:         logger,
 		mux:            http.NewServeMux(),
@@ -92,9 +109,14 @@ func (s *Server) Hub() *AgentHub {
 	return s.hub
 }
 
-// StartScheduler starts periodic background probe tasks and data retention pruning.
+// StartScheduler starts periodic background probe tasks, optional DNS Echo listener, and data retention pruning.
 func (s *Server) StartScheduler(ctx context.Context) {
 	s.scheduler.Start(ctx)
+	if s.cfg != nil && strings.TrimSpace(s.cfg.UserDiag.DNSEchoListenAddr) != "" && s.dnsEcho != nil {
+		if err := s.dnsEcho.StartUDP(ctx, s.cfg.UserDiag.DNSEchoListenAddr); err != nil {
+			s.logger.Warn("start dns echo responder failed", "component", "dns_echo", "addr", s.cfg.UserDiag.DNSEchoListenAddr, "err", err)
+		}
+	}
 	if s.cfg != nil && s.cfg.RetentionDays > 0 {
 		s.bgWG.Add(1)
 		go func() {
@@ -124,6 +146,9 @@ func (s *Server) StartScheduler(ctx context.Context) {
 
 // StopScheduler waits for scheduler and background worker goroutines to exit after ctx cancellation.
 func (s *Server) StopScheduler() {
+	if s.dnsEcho != nil {
+		s.dnsEcho.Stop()
+	}
 	s.scheduler.Wait()
 	s.bgWG.Wait()
 }
@@ -135,10 +160,21 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", web.IndexHandler())
+	s.mux.HandleFunc("GET /diag", web.DiagHandler())
+	s.mux.HandleFunc("GET /t/{ticket}", web.DiagHandler())
 	s.mux.HandleFunc("GET /assets/", web.AssetsHandler())
 	s.mux.HandleFunc("GET /s/{token}", s.handleSharedReport)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
+	s.mux.HandleFunc("GET /api/v1/echo", s.handleEcho)
+	s.mux.HandleFunc("OPTIONS /api/v1/echo", s.handleEcho)
+	s.mux.HandleFunc("GET /api/v1/probe/payload", s.handleProbePayload)
+	s.mux.HandleFunc("OPTIONS /api/v1/probe/payload", s.handleProbePayload)
+	s.mux.HandleFunc("GET /api/v1/probe/ws", s.handleProbeWS)
+	s.mux.HandleFunc("GET /api/v1/dns-echo/{token}", s.handleDNSEchoLookup)
+	s.mux.HandleFunc("GET /api/v1/diag/config", s.handleWebDiagConfig)
+	s.mux.HandleFunc("POST /api/v1/tickets", s.handleCreateTicket)
+	s.mux.HandleFunc("GET /api/v1/tickets", s.handleListTickets)
 	s.mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
@@ -151,6 +187,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/dispatch", s.handleDispatchTask)
 	s.mux.HandleFunc("GET /api/v1/probes", s.handleListProbes)
 	s.mux.HandleFunc("POST /api/v1/reports", s.handleUploadReport)
+	s.mux.HandleFunc("OPTIONS /api/v1/reports", s.handleUploadReport)
+	s.mux.HandleFunc("POST /api/v1/reports/import", s.handleImportOfflineReport)
 	s.mux.HandleFunc("GET /api/v1/reports", s.handleListReports)
 	s.mux.HandleFunc("GET /api/v1/reports/{id}", s.handleGetReport)
 	s.mux.HandleFunc("GET /api/v1/reports/{id}/mtr-diff", s.handleGetReportMTRDiff)
@@ -364,6 +402,21 @@ type UploadReportResponse struct {
 }
 
 func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
+	setPublicProbeCORS(w, r)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.ingestDiagReport(w, r, false)
+}
+
+func (s *Server) ingestDiagReport(w http.ResponseWriter, r *http.Request, isAdminImport bool) {
+	clientIP := s.extractClientIP(r)
+	if !isAdminImport && !s.uploadLimiter.Allow("upload:"+clientIP) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "upload rate limit exceeded, please retry later"})
+		return
+	}
+
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read body failed"})
@@ -375,6 +428,32 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid diagnostic report JSON: " + err.Error()})
 		return
 	}
+
+	ticketToken := strings.TrimSpace(r.Header.Get("X-VantaProbe-Ticket"))
+	if ticketToken == "" {
+		ticketToken = strings.TrimSpace(report.Client.TicketID)
+	}
+	if !isAdminImport {
+		if ticketToken != "" {
+			consumed, tErr := s.tickets.Consume(ticketToken)
+			if tErr != nil {
+				status := http.StatusForbidden
+				if errors.Is(tErr, errTicketExpired) || errors.Is(tErr, errTicketExhausted) {
+					status = http.StatusGone
+				}
+				writeJSON(w, status, map[string]string{"error": tErr.Error()})
+				return
+			}
+			report.Client.TicketID = consumed.ID
+			if report.Region == "" && consumed.Region != "" {
+				report.Region = consumed.Region
+			}
+		} else if s.cfg != nil && s.cfg.UserDiag.RequireTicket {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "valid diagnostic ticket required for report upload"})
+			return
+		}
+	}
+
 	if report.ReportID == "" {
 		report.ReportID = generateServerReportID(time.Now().UTC())
 	} else if !safeReportIDPattern.MatchString(report.ReportID) {
@@ -384,10 +463,13 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 	if report.OverallStatus == "" {
 		report.OverallStatus = "UNKNOWN"
 	}
-	sanitizeDiagReport(&report)
+	anonymize := s.cfg == nil || s.cfg.AnonymizeClientIP == nil || *s.cfg.AnonymizeClientIP
+	sanitizeDiagReport(&report, anonymize)
 
 	// Resolve client network context (GeoIP + privacy anonymization).
-	clientIP := s.extractClientIP(r)
+	if isAdminImport && report.Client.PublicIPv4 != "" && clientIP == "" {
+		clientIP = report.Client.PublicIPv4
+	}
 	var (
 		country = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-VantaProbe-Country")))
 		isp     = strings.TrimSpace(r.Header.Get("X-VantaProbe-ISP"))
@@ -398,7 +480,7 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 			asn = uint(v)
 		}
 	}
-	if ip := net.ParseIP(clientIP); ip != nil {
+	if ip := net.ParseIP(clientIP); ip != nil && !isAdminImport {
 		if info, ok := s.geo.LookupIP(ip); ok {
 			if country == "" {
 				country = info.Country
@@ -416,7 +498,7 @@ func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ipAnon := ""
-	if s.cfg.AnonymizeClientIP == nil || *s.cfg.AnonymizeClientIP {
+	if anonymize {
 		ipAnon = AnonymizeIP(clientIP)
 	} else {
 		ipAnon = clientIP
@@ -605,6 +687,15 @@ func (s *Server) handleSharedReport(w http.ResponseWriter, r *http.Request) {
 
 func collectUniqueNonHealthyVerdicts(r *model.DiagReport) []string {
 	var codes []string
+	for _, v := range r.ClientVerdicts {
+		if v.Code == model.VerdictHealthy || v.Code == "" {
+			continue
+		}
+		c := string(v.Code)
+		if !slices.Contains(codes, c) {
+			codes = append(codes, c)
+		}
+	}
 	for _, res := range r.Results {
 		for _, v := range res.Verdicts {
 			if v.Code == model.VerdictHealthy {
@@ -621,6 +712,18 @@ func collectUniqueNonHealthyVerdicts(r *model.DiagReport) []string {
 
 func collectUniqueCriticalVerdicts(r *model.DiagReport) []string {
 	var codes []string
+	for _, v := range r.ClientVerdicts {
+		if v.Code == model.VerdictHealthy || v.Code == "" {
+			continue
+		}
+		if v.Severity != "" && v.Severity != model.SeverityCritical {
+			continue
+		}
+		c := string(v.Code)
+		if !slices.Contains(codes, c) {
+			codes = append(codes, c)
+		}
+	}
 	for _, res := range r.Results {
 		for _, v := range res.Verdicts {
 			if v.Code == model.VerdictHealthy {
@@ -718,11 +821,37 @@ func generateServerReportID(ts time.Time) string {
 	return fmt.Sprintf("VP-%s-%s", ts.UTC().Format("20060102"), strings.ToUpper(hex.EncodeToString(buf)))
 }
 
-func sanitizeDiagReport(r *model.DiagReport) {
+func sanitizeDiagReport(r *model.DiagReport, anonymizeIP bool) {
 	if r == nil {
 		return
 	}
 	r.Client.LocalResolver = probe.SanitizeURL(r.Client.LocalResolver)
+	for i := range r.Client.ProxyHints {
+		r.Client.ProxyHints[i] = probe.SanitizeTextURLs(r.Client.ProxyHints[i])
+	}
+	if anonymizeIP {
+		if r.Client.PublicIPv4 != "" {
+			if anon := AnonymizeIP(r.Client.PublicIPv4); anon != "" {
+				r.Client.PublicIPv4 = anon
+			}
+		}
+		if r.Client.PublicIPv6 != "" {
+			if anon := AnonymizeIP(r.Client.PublicIPv6); anon != "" {
+				r.Client.PublicIPv6 = anon
+			}
+		}
+		if r.Client.LDNSEgressIP != "" {
+			if anon := AnonymizeIP(r.Client.LDNSEgressIP); anon != "" {
+				r.Client.LDNSEgressIP = anon
+			}
+		}
+	}
+	for i := range r.ClientVerdicts {
+		r.ClientVerdicts[i].Summary = probe.SanitizeTextURLs(r.ClientVerdicts[i].Summary)
+		for j := range r.ClientVerdicts[i].Evidence {
+			r.ClientVerdicts[i].Evidence[j] = probe.SanitizeTextURLs(r.ClientVerdicts[i].Evidence[j])
+		}
+	}
 	for i := range r.Results {
 		res := &r.Results[i]
 		res.Target.URL = probe.SanitizeURL(res.Target.URL)

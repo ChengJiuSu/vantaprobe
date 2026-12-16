@@ -28,7 +28,33 @@ type ServerConfig struct {
 	MetricsMaxASNLabels int             `yaml:"metrics_max_asn_labels" json:"metrics_max_asn_labels"`
 	Auth                AuthConfig      `yaml:"auth" json:"auth"`
 	Alert               AlertConfig     `yaml:"alert" json:"alert"`
+	UserDiag            UserDiagConfig  `yaml:"user_diag" json:"user_diag"`
 	ScheduledTasks      []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
+}
+
+// UserDiagConfig configures the zero-install Web self-check (/diag), Echo/DNS-Echo endpoints,
+// public upload rate limiting, support ticket enforcement, and dead-network fallback collectors.
+type UserDiagConfig struct {
+	Enabled               *bool           `yaml:"enabled" json:"enabled"`
+	DefaultProfile        string          `yaml:"default_profile" json:"default_profile"`
+	IPv4EchoURL           string          `yaml:"ipv4_echo_url" json:"ipv4_echo_url"`
+	IPv6EchoURL           string          `yaml:"ipv6_echo_url" json:"ipv6_echo_url"`
+	DNSEchoDomain         string          `yaml:"dns_echo_domain" json:"dns_echo_domain"`
+	DNSEchoListenAddr     string          `yaml:"dns_echo_listen_addr" json:"dns_echo_listen_addr"`
+	DNSEchoAnswerIP       string          `yaml:"dns_echo_answer_ip" json:"dns_echo_answer_ip"`
+	UploadRateLimitPerMin int             `yaml:"upload_rate_limit_per_min" json:"upload_rate_limit_per_min"`
+	RequireTicket         bool            `yaml:"require_ticket" json:"require_ticket"`
+	FallbackUploadURLs    []string        `yaml:"fallback_upload_urls" json:"fallback_upload_urls"`
+	Targets               []WebDiagTarget `yaml:"targets" json:"targets"`
+}
+
+// WebDiagTarget defines a whitelisted browser-probeable HTTPS/HTTP endpoint for /diag.
+type WebDiagTarget struct {
+	Name            string `yaml:"name" json:"name"`
+	URL             string `yaml:"url" json:"url"`
+	Region          string `yaml:"region,omitempty" json:"region,omitempty"`
+	Check16KBStall  bool   `yaml:"check_16kb_stall,omitempty" json:"check_16kb_stall,omitempty"`
+	ExpectedStatus  int    `yaml:"expected_status,omitempty" json:"expected_status,omitempty"`
 }
 
 // AuthConfig configures Web Console & Admin API authentication:
@@ -75,6 +101,7 @@ type ScheduledTask struct {
 func DefaultServerConfig() *ServerConfig {
 	anon := true
 	notifyRec := true
+	userDiagEnabled := true
 	return &ServerConfig{
 		ListenAddr:          ":8080",
 		StorageDriver:       "sqlite",
@@ -96,6 +123,10 @@ func DefaultServerConfig() *ServerConfig {
 			ProbeFailureThreshold: 3,
 			NotifyRecovery:        &notifyRec,
 			Cooldown:              "15m",
+		},
+		UserDiag: UserDiagConfig{
+			Enabled:               &userDiagEnabled,
+			UploadRateLimitPerMin: 30,
 		},
 	}
 }
@@ -159,6 +190,13 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	}
 	if cfg.Alert.Cooldown == "" {
 		cfg.Alert.Cooldown = "15m"
+	}
+	if cfg.UserDiag.Enabled == nil {
+		en := true
+		cfg.UserDiag.Enabled = &en
+	}
+	if cfg.UserDiag.UploadRateLimitPerMin <= 0 {
+		cfg.UserDiag.UploadRateLimitPerMin = 30
 	}
 	return cfg, nil
 }

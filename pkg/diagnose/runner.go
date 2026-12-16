@@ -21,8 +21,9 @@ import (
 
 // Runner orchestrates executing a multi-target DiagProfile across layered probers and analyzes verdicts.
 type Runner struct {
-	Registry    *probe.Registry
-	Concurrency int
+	Registry      *probe.Registry
+	Concurrency   int
+	ClientOptions ClientContextOptions
 }
 
 // NewRunner creates a Runner backed by the given prober registry.
@@ -93,7 +94,8 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 	}
 
 	startedAt := time.Now().UTC()
-	clientCtx := collectClientContext(profile)
+	clientCtx, echoMeta := collectEnrichedClientContext(ctx, profile, r.ClientOptions)
+	clientVerdicts := AnalyzeClientContext(clientCtx, echoMeta.Country, echoMeta.ASN)
 
 	conc := r.Concurrency
 	if conc <= 0 {
@@ -116,19 +118,20 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 	wg.Wait()
 
 	completedAt := time.Now().UTC()
-	overall := computeOverallStatus(results)
+	overall := computeOverallStatus(results, clientVerdicts)
 
 	return &model.DiagReport{
-		SchemaVersion: model.SchemaVersion,
-		ReportID:      generateReportID(startedAt),
-		ProfileName:   profile.Name,
-		Region:        profile.Region,
-		StartedAt:     startedAt,
-		CompletedAt:   completedAt,
-		DurationMS:    probe.DurationMS(completedAt.Sub(startedAt)),
-		Client:        clientCtx,
-		Results:       results,
-		OverallStatus: overall,
+		SchemaVersion:  model.SchemaVersion,
+		ReportID:       generateReportID(startedAt),
+		ProfileName:    profile.Name,
+		Region:         profile.Region,
+		StartedAt:      startedAt,
+		CompletedAt:    completedAt,
+		DurationMS:     probe.DurationMS(completedAt.Sub(startedAt)),
+		Client:         clientCtx,
+		ClientVerdicts: clientVerdicts,
+		Results:        results,
+		OverallStatus:  overall,
 	}, nil
 }
 
@@ -384,9 +387,17 @@ func collectClientContext(profile *model.DiagProfile) model.ClientContext {
 	return ctx
 }
 
-func computeOverallStatus(results []model.TargetDiagResult) string {
+func computeOverallStatus(results []model.TargetDiagResult, clientVerdicts []model.Verdict) string {
 	hasCritical := false
 	hasWarning := false
+	for _, v := range clientVerdicts {
+		switch v.Severity {
+		case model.SeverityCritical:
+			hasCritical = true
+		case model.SeverityWarning:
+			hasWarning = true
+		}
+	}
 	for _, r := range results {
 		for _, v := range r.Verdicts {
 			switch v.Severity {

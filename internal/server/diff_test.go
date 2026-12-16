@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -382,5 +384,98 @@ func TestComputeBaselineDiff_ExcludesUnverifiablePMTUBaselineAndPreservesSameASN
 	}
 	if diffRU.Scope != server.ScopeISPRegionalOutage || diffRU.Targets[0].SameASNSamples != 2 {
 		t.Fatalf("same-ASN samples truncated under global load! expected ISP_REGIONAL_OUTAGE with 2 same-ASN samples, got %+v", diffRU)
+	}
+}
+
+func TestComputeBaselineDiff_PeerBaselineAndDefeatsDatacenterBias(t *testing.T) {
+	store, err := storage.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	savePeer := func(id, country string, asn uint, healthy bool) {
+		rep := model.DiagReport{
+			ReportID:      id,
+			ProfileName:   "web-self-check",
+			OverallStatus: "HEALTHY",
+			Results: []model.TargetDiagResult{
+				{
+					Target:  model.DiagTarget{Name: "login", Host: "login.peer.example", Port: 443, URL: "https://login.peer.example/health"},
+					HTTP:    &model.ProbeResult{Protocol: "http", Success: healthy},
+					Healthy: healthy,
+				},
+			},
+		}
+		if !healthy {
+			rep.OverallStatus = "CRITICAL"
+			rep.Results[0].Verdicts = []model.Verdict{{Code: model.VerdictTLSDPIThrottle16KB, Severity: model.SeverityCritical}}
+		}
+		raw, _ := json.Marshal(rep)
+		if err := store.SaveDiagReport(ctx, storage.DiagReportRecord{
+			ReportID:      id,
+			ProfileName:   rep.ProfileName,
+			Country:       country,
+			ASN:           asn,
+			OverallStatus: rep.OverallStatus,
+			ReportJSON:    string(raw),
+			CreatedAt:     now,
+		}); err != nil {
+			t.Fatalf("save peer %s: %v", id, err)
+		}
+	}
+
+	failingUser := &model.DiagReport{
+		ReportID:      "VP-CURR-FAIL",
+		OverallStatus: "CRITICAL",
+		Results: []model.TargetDiagResult{
+			{
+				Target:  model.DiagTarget{Name: "login", Host: "login.peer.example", Port: 443, URL: "https://login.peer.example/health"},
+				HTTP:    &model.ProbeResult{Protocol: "http", Success: false, ErrorCode: model.ErrHTTPBodyStall},
+				Healthy: false,
+			},
+		},
+	}
+
+	// 1. Zero-Agent Peer-Only: 3 healthy peers in AS3320 -> failing user in AS3320 is SINGLE_USER_LOCAL (source=peer).
+	for i := 0; i < 3; i++ {
+		savePeer(fmt.Sprintf("VP-PEER-DE-%d", i), "DE", 3320, true)
+	}
+	d1, err := server.ComputeBaselineDiff(ctx, store, failingUser, "DE", 3320, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.Scope != server.ScopeSingleUserLocal || d1.BaselineSource != "peer" {
+		t.Fatalf("expected SINGLE_USER_LOCAL via peer baseline, got %+v", d1)
+	}
+
+	// 2. Zero-Agent Peer-Only: 2 failing peers in RU AS12389 while DE AS3320 peers are healthy -> ISP_REGIONAL_OUTAGE.
+	savePeer("VP-PEER-RU-1", "RU", 12389, false)
+	savePeer("VP-PEER-RU-2", "RU", 12389, false)
+	d2, err := server.ComputeBaselineDiff(ctx, store, failingUser, "RU", 12389, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.Scope != server.ScopeISPRegionalOutage || d2.BaselineSource != "peer" {
+		t.Fatalf("expected ISP_REGIONAL_OUTAGE via peer baseline, got %+v", d2)
+	}
+
+	// 3. Defeat Datacenter Bias (peer+pop): Cloud PoP probes are 100% healthy,
+	//    but 2 real peer users in RU AS12389 are failing -> must stay ISP_REGIONAL_OUTAGE (source=peer+pop)!
+	for i := 0; i < 5; i++ {
+		_ = store.SaveProbeRun(ctx, storage.ProbeRunRecord{
+			TaskID: "pop-ok", AgentID: "cloud-eu-1", Country: "DE", ASN: 24940,
+			Target: "https://login.peer.example/health", Protocol: "http", Success: true, CreatedAt: now,
+		})
+	}
+	d3, err := server.ComputeBaselineDiff(ctx, store, failingUser, "RU", 12389, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d3.Scope != server.ScopeISPRegionalOutage || d3.BaselineSource != "peer+pop" {
+		t.Fatalf("expected peer+pop ISP_REGIONAL_OUTAGE overriding datacenter bias, got %+v", d3)
 	}
 }

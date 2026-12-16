@@ -16,6 +16,7 @@
     </div>
   </div>
   <div class="controls">
+    <a href="/diag" target="_blank" rel="noopener" class="pill" style="text-decoration:none;border:1px solid var(--border);">User Self-Check (/diag) ↗</a>
     <div id="authStatusBox" class="auth-box" style="display:none;">
       <span id="authUserBadge" class="badge b-info"></span>
       <button type="button" id="logoutBtn" style="display:none;">Sign Out</button>
@@ -197,6 +198,31 @@
       <tbody id="agentsTable"><tr><td colspan="7" class="empty">Loading...</td></tr></tbody>
     </table>
   </section>
+
+  <div class="grid-2">
+    <section class="card">
+      <h2><span>Issue Support Diagnostic Link (/t/&lt;ticket&gt;)</span></h2>
+      <div class="form-row">
+        <input id="tktProfile" placeholder="Optional profile name (e.g. ru-dpi-check)" />
+        <input id="tktRegion" placeholder="Region (e.g. RU / SEA / EU)" />
+      </div>
+      <div class="form-row">
+        <input id="tktNote" placeholder="Support case note (e.g. Ticket #1024)" />
+        <input id="tktMaxUses" type="number" min="1" max="100" value="5" style="max-width:95px;" title="Max uses" />
+        <button class="primary" id="issueTicketBtn">Create Link</button>
+      </div>
+      <div id="ticketOut" style="margin-top:8px;"></div>
+    </section>
+
+    <section class="card">
+      <h2><span>Import Offline User Report (Dead-Network Fallback)</span></h2>
+      <textarea id="offlineReportJson" rows="3" placeholder="Paste offline DiagReport JSON exported by user..." style="width:100%;background:var(--panel-alt);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;font-family:var(--mono);font-size:12px;"></textarea>
+      <div class="form-row" style="margin-top:8px;">
+        <button class="primary" id="importReportBtn">Import &amp; Diff Report</button>
+        <span id="importOut" class="mono" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </section>
+  </div>
 
   <section class="card">
     <h2><span data-i18n="reportsTitle">Uploaded Player Diagnostic Reports (Click to Inspect Waterfall &amp; Diff)</span></h2>

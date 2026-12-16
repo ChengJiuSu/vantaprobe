@@ -42,6 +42,25 @@ trusted_proxies:
 # Cap distinct ASN label values in Prometheus /metrics to prevent cardinality explosion.
 metrics_max_asn_labels: 200
 
+# User-First Zero-Install Web Self-Check (/diag & /t/{ticket}), Echo, DNS Echo, and upload guardrails.
+user_diag:
+  enabled: true
+  default_profile: ""
+  upload_rate_limit_per_min: 30
+  # Set true to require a short-lived support ticket (/t/<ticket>) for public report uploads.
+  require_ticket: false
+  # Optional dedicated IPv4-only / IPv6-only Echo endpoints for dual-stack egress detection:
+  ipv4_echo_url: ""                  # e.g. "https://v4.diag.example.com/api/v1/echo"
+  ipv6_echo_url: ""                  # e.g. "https://v6.diag.example.com/api/v1/echo"
+  # Optional built-in lightweight authoritative DNS Echo responder for LDNS egress IP detection:
+  dns_echo_domain: ""                # e.g. "dns-echo.diag.example.com"
+  dns_echo_listen_addr: ""           # e.g. ":5353" (UDP listener; empty disables built-in DNS responder)
+  dns_echo_answer_ip: ""             # e.g. "203.0.113.10"
+  # Optional backup collector URLs used automatically when primary upload domain is blocked:
+  fallback_upload_urls: []
+  # Optional whitelisted browser-probeable endpoints (must emit Timing-Allow-Origin: * for full DNS/TCP/TLS timing):
+  targets: []
+
 alert:
   enabled: false
   window: "10m"

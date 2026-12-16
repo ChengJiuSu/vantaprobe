@@ -170,11 +170,27 @@ var reportHTMLTmpl = template.Must(template.New("vantaprobe_report").Funcs(repor
       {{if .Report.Region}}<span>Region: {{.Report.Region}}</span>{{end}}
       {{if .Opts.Country}}<span>Network: {{.Opts.Country}}{{if .Opts.ASN}} AS{{.Opts.ASN}}{{end}}{{if .Opts.ISP}} ({{.Opts.ISP}}){{end}}</span>{{end}}
       {{if .Opts.ClientIPAnon}}<span>Client IP (Anon): {{.Opts.ClientIPAnon}}</span>{{end}}
+      {{if .Report.Client.Source}}<span>Source: {{.Report.Client.Source}}</span>{{end}}
+      {{if .Report.Client.LDNSEgressIP}}<span>LDNS: {{.Report.Client.LDNSEgressIP}}{{if .Report.Client.LDNSASN}} (AS{{.Report.Client.LDNSASN}} {{.Report.Client.LDNSCountry}}){{end}}</span>{{end}}
+      {{if .Report.Client.ClockOffsetMS}}<span>Clock Offset: {{.Report.Client.ClockOffsetMS}}ms</span>{{end}}
+      {{if .Report.Client.WSRTTP50MS}}<span>WS P50/Jitter: {{f1 .Report.Client.WSRTTP50MS}}ms / {{f1 .Report.Client.WSJitterMS}}ms</span>{{end}}
+      {{if or .Report.Client.ProxyDetected .Report.Client.VPNDetected}}<span>Local Proxy/VPN: Detected</span>{{end}}
       <span>Duration: {{f1 .Report.DurationMS}}ms</span>
       <span>Completed: {{.GeneratedAt}}</span>
     </div>
     {{if .Opts.BaselineSummary}}
     <div class="verdict"><strong>Baseline Diff:</strong> {{.Opts.BaselineSummary}}</div>
+    {{end}}
+    {{if .Report.ClientVerdicts}}
+    <div style="margin-top:10px;">
+      {{range .Report.ClientVerdicts}}
+      <div class="verdict">
+        <div><strong>{{.Code}}</strong> ({{.Severity}}): {{.Summary}}</div>
+        {{range .Evidence}}<div class="ev">• {{.}}</div>{{end}}
+        {{range .Recommendations}}<div class="rec">→ {{.}}</div>{{end}}
+      </div>
+      {{end}}
+    </div>
     {{end}}
     {{if .Opts.ShareNote}}
     <p style="font-size:12px;color:var(--muted);margin:10px 0 0;">{{.Opts.ShareNote}}</p>

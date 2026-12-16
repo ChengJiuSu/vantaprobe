@@ -1,0 +1,25 @@
+schema_version: v1
+name: quick-auto-diag
+description: Fast 5-second event-driven profile for silent launcher/app auto-diagnosis on login or disconnect failures.
+region: GLOBAL
+timeout: 3s
+dns:
+  control_resolver: 1.1.1.1:53
+  control_doh_url: https://cloudflare-dns.com/dns-query
+targets:
+  - name: Primary Login API
+    host: login.example.com
+    port: 443
+    url: https://login.example.com/healthz
+    control_sni: www.cloudflare.com
+    check_dual_stack: true
+    check_16kb_stall: true
+    expected_statuses: [200, 204]
+    tags: [login, critical]
+  - name: Patch CDN Edge
+    host: cdn.example.com
+    port: 443
+    url: https://cdn.example.com/__vp_probe
+    check_16kb_stall: true
+    expected_statuses: [200, 204]
+    tags: [cdn]

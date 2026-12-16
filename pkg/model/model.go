@@ -344,6 +344,9 @@ const (
 	VerdictQUICBlockedOrFailed      VerdictCode = "QUIC_BLOCKED_OR_FAILED"
 	VerdictPathMTUBlackhole         VerdictCode = "PATH_MTU_BLACKHOLE"
 	VerdictPeeringCongestionDetour  VerdictCode = "PEERING_CONGESTION_OR_DETOUR"
+	VerdictClockSkewTLSRisk         VerdictCode = "CLOCK_SKEW_TLS_RISK"
+	VerdictLDNSEgressMismatch       VerdictCode = "LDNS_EGRESS_MISMATCH"
+	VerdictLocalProxyOrVPN          VerdictCode = "LOCAL_PROXY_OR_VPN"
 	VerdictUnknownFailure           VerdictCode = "UNKNOWN_NETWORK_FAILURE"
 )
 
@@ -410,13 +413,35 @@ type DiagTarget struct {
 	Tags               []string `json:"tags,omitempty" yaml:"tags,omitempty"`
 }
 
-// ClientContext captures privacy-safe execution environment metadata.
+// ClientContext captures privacy-safe execution environment and user-network metadata.
 type ClientContext struct {
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	HasIPv4       bool   `json:"has_ipv4"`
-	HasIPv6       bool   `json:"has_ipv6"`
-	LocalResolver string `json:"local_resolver,omitempty"`
+	Source             string   `json:"source,omitempty"` // "cli", "web", "sdk", "auto-diag"
+	OS                 string   `json:"os"`
+	Arch               string   `json:"arch"`
+	HasIPv4            bool     `json:"has_ipv4"`
+	HasIPv6            bool     `json:"has_ipv6"`
+	LocalResolver      string   `json:"local_resolver,omitempty"`
+	LocalResolvers     []string `json:"local_resolvers,omitempty"`
+	PublicIPv4         string   `json:"public_ipv4,omitempty"`
+	PublicIPv6         string   `json:"public_ipv6,omitempty"`
+	PreferredIPVersion string   `json:"preferred_ip_version,omitempty"` // "ipv4" or "ipv6"
+	LDNSEgressIP       string   `json:"ldns_egress_ip,omitempty"`
+	LDNSCountry        string   `json:"ldns_country,omitempty"`
+	LDNSASN            uint     `json:"ldns_asn,omitempty"`
+	LDNSISP            string   `json:"ldns_isp,omitempty"`
+	ClockOffsetMS      int64    `json:"clock_offset_ms,omitempty"`
+	Timezone           string   `json:"timezone,omitempty"`
+	NetworkType        string   `json:"network_type,omitempty"` // "wifi", "cellular", "ethernet", "4g", etc.
+	ProxyDetected      bool     `json:"proxy_detected,omitempty"`
+	VPNDetected        bool     `json:"vpn_detected,omitempty"`
+	ProxyHints         []string `json:"proxy_hints,omitempty"`
+	UserAgent          string   `json:"user_agent,omitempty"`
+	TicketID           string   `json:"ticket_id,omitempty"`
+	WSRTTMinMS         float64  `json:"ws_rtt_min_ms,omitempty"`
+	WSRTTP50MS         float64  `json:"ws_rtt_p50_ms,omitempty"`
+	WSRTTP95MS         float64  `json:"ws_rtt_p95_ms,omitempty"`
+	WSJitterMS         float64  `json:"ws_jitter_ms,omitempty"`
+	WSLossPercent      float64  `json:"ws_loss_percent,omitempty"`
 }
 
 // TargetDiagResult groups all layered probe outputs and verdicts for a single DiagTarget.
@@ -435,16 +460,17 @@ type TargetDiagResult struct {
 	Healthy  bool           `json:"healthy"`
 }
 
-// DiagReport is the complete, portable diagnostic bundle produced by `vantaprobe diag`.
+// DiagReport is the complete, portable diagnostic bundle produced by `vantaprobe diag` or Web self-check.
 type DiagReport struct {
-	SchemaVersion string             `json:"schema_version"`
-	ReportID      string             `json:"report_id"`
-	ProfileName   string             `json:"profile_name"`
-	Region        string             `json:"region,omitempty"`
-	StartedAt     time.Time          `json:"started_at"`
-	CompletedAt   time.Time          `json:"completed_at"`
-	DurationMS    float64            `json:"duration_ms"`
-	Client        ClientContext      `json:"client"`
-	Results       []TargetDiagResult `json:"results"`
-	OverallStatus string             `json:"overall_status"`
+	SchemaVersion  string             `json:"schema_version"`
+	ReportID       string             `json:"report_id"`
+	ProfileName    string             `json:"profile_name"`
+	Region         string             `json:"region,omitempty"`
+	StartedAt      time.Time          `json:"started_at"`
+	CompletedAt    time.Time          `json:"completed_at"`
+	DurationMS     float64            `json:"duration_ms"`
+	Client         ClientContext      `json:"client"`
+	ClientVerdicts []Verdict          `json:"client_verdicts,omitempty"`
+	Results        []TargetDiagResult `json:"results"`
+	OverallStatus  string             `json:"overall_status"`
 }

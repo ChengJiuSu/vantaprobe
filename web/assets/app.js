@@ -477,8 +477,32 @@
         html += ' <a href="' + shareHref + '" target="_blank" rel="noopener" class="badge b-info" style="text-decoration:none;">Open Read-Only Share Link ↗</a>';
       }
       html += "</h3>";
+      if (report.client) {
+        var c = report.client;
+        var ctxBits = [];
+        if (c.source) ctxBits.push("Source=" + c.source);
+        if (c.public_ipv4) ctxBits.push("PubV4=" + c.public_ipv4);
+        if (c.public_ipv6) ctxBits.push("PubV6=" + c.public_ipv6);
+        if (c.ldns_egress_ip) ctxBits.push("LDNS=" + c.ldns_egress_ip + (c.ldns_asn ? " (AS" + c.ldns_asn + " " + (c.ldns_country || "") + ")" : ""));
+        if (c.clock_offset_ms) ctxBits.push("ClockOffset=" + c.clock_offset_ms + "ms");
+        if (c.ws_rtt_p50_ms) ctxBits.push("WS P50=" + c.ws_rtt_p50_ms + "ms / Jitter=" + (c.ws_jitter_ms || 0) + "ms");
+        if (c.proxy_detected || c.vpn_detected) ctxBits.push("Proxy/VPN=Detected");
+        if (c.ticket_id) ctxBits.push("Ticket=" + c.ticket_id);
+        if (ctxBits.length > 0) {
+          html += '<div class="mono" style="font-size:12px;color:var(--muted);margin:6px 0 8px;">' + esc(ctxBits.join("  |  ")) + "</div>";
+        }
+      }
       if (diff) {
-        html += "<p><strong>Baseline Diff:</strong> " + esc(diff.summary) + "</p>";
+        var srcBadge = diff.baseline_source ? (' <span class="badge b-info">source: ' + esc(diff.baseline_source) + "</span>") : "";
+        html += "<p><strong>Baseline Diff:</strong> " + esc(diff.summary) + srcBadge + "</p>";
+      }
+      if (Array.isArray(report.client_verdicts) && report.client_verdicts.length > 0) {
+        html += '<div style="margin:10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel);">';
+        html += "<strong>Client Environment Findings</strong>";
+        report.client_verdicts.forEach(function (v) {
+          html += '<div style="margin-top:6px;font-size:12px;">' + statusBadge(v.code) + " " + esc(v.summary) + "</div>";
+        });
+        html += "</div>";
       }
       var hasMTR = false;
 
@@ -675,6 +699,61 @@
       out.innerHTML = '<div class="badge b-crit">' + esc(err.message) + "</div>";
     }
   });
+
+  var issueTicketBtn = document.getElementById("issueTicketBtn");
+  if (issueTicketBtn) {
+    issueTicketBtn.addEventListener("click", async function () {
+      var out = document.getElementById("ticketOut");
+      var profile = (document.getElementById("tktProfile").value || "").trim();
+      var region = (document.getElementById("tktRegion").value || "").trim();
+      var note = (document.getElementById("tktNote").value || "").trim();
+      var maxUses = parseInt(document.getElementById("tktMaxUses").value || "5", 10) || 5;
+      out.innerHTML = '<span class="mono" style="color:var(--muted);">Creating ticket...</span>';
+      try {
+        var data = await fetchJSON("/api/v1/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profile: profile, region: region, note: note, max_uses: maxUses, ttl_hours: 24 })
+        });
+        var fullURL = window.location.origin + data.share_path;
+        var cliCmd = "vantaprobe diag --server " + window.location.origin + " --profile " + (profile || "quick-auto-diag") + " --ticket " + data.ticket.id + " --upload " + window.location.origin;
+        out.innerHTML =
+          '<div class="detail-box" style="margin-top:6px;font-size:12px;">' +
+          '<div><strong>Ticket:</strong> <span class="mono">' + esc(data.ticket.id) + "</span></div>" +
+          '<div style="margin-top:4px;"><strong>Web Self-Check Link:</strong> <a href="' + esc(data.share_path) + '" target="_blank" rel="noopener" class="mono">' + esc(fullURL) + "</a></div>" +
+          '<div style="margin-top:4px;"><strong>CLI Command:</strong> <code class="mono">' + esc(cliCmd) + "</code></div>" +
+          "</div>";
+      } catch (err) {
+        out.innerHTML = '<span class="badge b-crit">' + esc(err.message) + "</span>";
+      }
+    });
+  }
+
+  var importReportBtn = document.getElementById("importReportBtn");
+  if (importReportBtn) {
+    importReportBtn.addEventListener("click", async function () {
+      var ta = document.getElementById("offlineReportJson");
+      var out = document.getElementById("importOut");
+      var raw = (ta.value || "").trim();
+      if (!raw) {
+        out.textContent = "Paste JSON first";
+        return;
+      }
+      out.textContent = "Importing...";
+      try {
+        var data = await fetchJSON("/api/v1/reports/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: raw
+        });
+        ta.value = "";
+        out.innerHTML = 'Imported <span class="badge b-ok">' + esc(data.report_id) + "</span> Scope: " + statusBadge(data.scope);
+        loadAll(true);
+      } catch (err) {
+        out.innerHTML = '<span class="badge b-crit">' + esc(err.message) + "</span>";
+      }
+    });
+  }
 
   var langSelectEl = document.getElementById("langSelect");
   if (langSelectEl) {

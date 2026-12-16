@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net"
@@ -25,26 +26,32 @@ const (
 )
 
 // BaselineDiff summarizes the comparison between an uploaded player diagnostic report
-// and recent distributed PoP baseline probe runs.
+// and recent dual baselines (same-ASN user peer reports + distributed PoP probe runs).
 type BaselineDiff struct {
-	Scope   IncidentScope        `json:"scope"`
-	Summary string               `json:"summary"`
-	Window  string               `json:"window"`
-	Targets []TargetBaselineDiff `json:"targets"`
+	Scope          IncidentScope        `json:"scope"`
+	BaselineSource string               `json:"baseline_source,omitempty"` // "peer+pop", "peer", "pop", "none"
+	Summary        string               `json:"summary"`
+	Window         string               `json:"window"`
+	Targets        []TargetBaselineDiff `json:"targets"`
 }
 
-// TargetBaselineDiff compares one diagnosed target against same-ASN and global/regional PoP baselines
-// strictly within the matching failing protocol and canonical endpoint.
+// TargetBaselineDiff compares one diagnosed target against same-ASN and global/regional baselines
+// (combining user Peer Baseline + Cloud PoP Baseline) strictly within the matching protocol and endpoint.
 type TargetBaselineDiff struct {
-	Target             string  `json:"target"`
-	Host               string  `json:"host"`
-	Protocol           string  `json:"protocol,omitempty"`
-	PlayerHealthy      bool    `json:"player_healthy"`
-	SameASNSamples     int     `json:"same_asn_samples"`
-	SameASNSuccessRate float64 `json:"same_asn_success_rate,omitempty"`
-	GlobalSamples      int     `json:"global_samples"`
-	GlobalSuccessRate  float64 `json:"global_success_rate,omitempty"`
-	Assessment         string  `json:"assessment"`
+	Target                 string  `json:"target"`
+	Host                   string  `json:"host"`
+	Protocol               string  `json:"protocol,omitempty"`
+	PlayerHealthy          bool    `json:"player_healthy"`
+	BaselineSource         string  `json:"baseline_source,omitempty"` // "peer+pop", "peer", "pop", "none"
+	SameASNSamples         int     `json:"same_asn_samples"`
+	SameASNSuccessRate     float64 `json:"same_asn_success_rate,omitempty"`
+	GlobalSamples          int     `json:"global_samples"`
+	GlobalSuccessRate      float64 `json:"global_success_rate,omitempty"`
+	PeerSameASNSamples     int     `json:"peer_same_asn_samples,omitempty"`
+	PeerSameASNSuccessRate float64 `json:"peer_same_asn_success_rate,omitempty"`
+	PeerOtherSamples       int     `json:"peer_other_samples,omitempty"`
+	PeerOtherSuccessRate   float64 `json:"peer_other_success_rate,omitempty"`
+	Assessment             string  `json:"assessment"`
 }
 
 // ComputeBaselineDiff compares a player's DiagReport against recent PoP probe runs stored in Store.
@@ -57,6 +64,7 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 
 	if report.OverallStatus == "HEALTHY" {
 		diff.Scope = ScopeHealthy
+		diff.BaselineSource = "none"
 		diff.Summary = "Player diagnostic report is healthy across all targets."
 		for _, r := range report.Results {
 			diff.Targets = append(diff.Targets, TargetBaselineDiff{
@@ -70,11 +78,15 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 	}
 
 	since := time.Now().UTC().Add(-window)
+	peerPool := loadRecentPeerReports(ctx, store, report.ReportID, since)
+
 	var (
 		hasOriginOutage  bool
 		hasISPOutage     bool
 		hasLocalIsolated bool
 		hasAnyBaseline   bool
+		usedPeer         bool
+		usedPoP          bool
 	)
 
 	for _, r := range report.Results {
@@ -151,6 +163,11 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 			}
 
 			cand := evaluateProtocolBaselineSplit(r.Target.Name, r.Target.Host, proto, sameASNRuns, otherRuns, allRuns)
+
+			// 3. Peer Baseline: evaluate recent end-user diagnostic reports on the same canonical target/protocol.
+			peerSame, peerOther, peerDistinctCohorts := collectPeerSamples(peerPool, wantHost, wantPort, wantPath, matchPath, proto, country, asn)
+			applyPeerBaseline(&cand, peerSame, peerOther, peerDistinctCohorts, len(allRuns) > 0, len(otherRuns) > 0 && successRate(otherRuns) >= 80.0)
+
 			if chosen == nil || assessmentRank(cand.Assessment) > assessmentRank(chosen.Assessment) {
 				cp := cand
 				chosen = &cp
@@ -158,6 +175,12 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 		}
 
 		if chosen != nil {
+			if strings.Contains(chosen.BaselineSource, "peer") {
+				usedPeer = true
+			}
+			if strings.Contains(chosen.BaselineSource, "pop") {
+				usedPoP = true
+			}
 			switch chosen.Assessment {
 			case string(ScopeOriginOrCDNOutage):
 				hasAnyBaseline = true
@@ -174,18 +197,29 @@ func ComputeBaselineDiff(ctx context.Context, store storage.Store, report *model
 	}
 
 	switch {
+	case usedPeer && usedPoP:
+		diff.BaselineSource = "peer+pop"
+	case usedPeer:
+		diff.BaselineSource = "peer"
+	case usedPoP:
+		diff.BaselineSource = "pop"
+	default:
+		diff.BaselineSource = "none"
+	}
+
+	switch {
 	case hasOriginOutage:
 		diff.Scope = ScopeOriginOrCDNOutage
-		diff.Summary = "Global/regional PoP baselines are also failing on the affected protocol -> likely origin or CDN edge outage."
+		diff.Summary = fmt.Sprintf("Multi-region baselines (%s) are also failing on the affected protocol -> likely origin or CDN edge outage.", diff.BaselineSource)
 	case hasISPOutage:
 		diff.Scope = ScopeISPRegionalOutage
-		diff.Summary = fmt.Sprintf("Same-ASN/ISP baseline (Country=%s AS%d) is failing on the affected protocol while other regions remain healthy -> ISP/regional network anomaly.", country, asn)
+		diff.Summary = fmt.Sprintf("Same-ASN/ISP baseline (Country=%s AS%d, source=%s) is failing on the affected protocol while other regions remain healthy -> ISP/regional network anomaly.", country, asn, diff.BaselineSource)
 	case hasLocalIsolated:
 		diff.Scope = ScopeSingleUserLocal
-		diff.Summary = "Regional/same-ASN PoP baselines are healthy (>=80%) on the affected protocol -> likely isolated player-local issue (router, DNS, VPN, antivirus/firewall)."
+		diff.Summary = fmt.Sprintf("Same-ASN/regional baselines (%s) are healthy (>=80%%) on the affected protocol -> likely isolated user-local issue (router, DNS, VPN, proxy, antivirus/firewall).", diff.BaselineSource)
 	case !hasAnyBaseline:
 		diff.Scope = ScopeNoBaseline
-		diff.Summary = "No recent PoP baseline probe runs found for the failing target/protocol within the comparison window."
+		diff.Summary = "No recent peer user reports or PoP baseline probe runs found for the failing target/protocol within the comparison window."
 	default:
 		diff.Scope = ScopeNoBaseline
 		diff.Summary = "Insufficient baseline telemetry to classify incident scope."
@@ -270,6 +304,202 @@ func evaluateProtocolBaselineSplit(targetName, host, proto string, sameASNRuns, 
 	}
 
 	return td
+}
+
+type parsedPeerReport struct {
+	Country string
+	ASN     uint
+	Report  model.DiagReport
+}
+
+func loadRecentPeerReports(ctx context.Context, store storage.Store, excludeReportID string, since time.Time) []parsedPeerReport {
+	recs, err := store.ListDiagReports(ctx, 200)
+	if err != nil || len(recs) == 0 {
+		return nil
+	}
+	out := make([]parsedPeerReport, 0, len(recs))
+	for _, rec := range recs {
+		if rec.ReportID == excludeReportID || rec.CreatedAt.Before(since) || rec.ReportJSON == "" {
+			continue
+		}
+		var rep model.DiagReport
+		if err := json.Unmarshal([]byte(rec.ReportJSON), &rep); err != nil {
+			continue
+		}
+		out = append(out, parsedPeerReport{
+			Country: strings.ToUpper(strings.TrimSpace(rec.Country)),
+			ASN:     rec.ASN,
+			Report:  rep,
+		})
+	}
+	return out
+}
+
+func collectPeerSamples(peers []parsedPeerReport, wantHost string, wantPort int, wantPath string, matchPath bool, proto, country string, asn uint) (sameASN []bool, other []bool, distinctCohorts int) {
+	cohortSet := make(map[string]bool)
+	for _, p := range peers {
+		for _, tr := range p.Report.Results {
+			pHost, pPort, pPath, pMatchPath := canonicalDiagTarget(tr.Target, proto)
+			if wantHost == "" || pHost == "" || pHost != wantHost {
+				continue
+			}
+			if isPortScopedProto(proto) && wantPort > 0 && pPort > 0 && pPort != wantPort {
+				continue
+			}
+			if matchPath && pMatchPath && storage.NormalizePath(pPath) != storage.NormalizePath(wantPath) {
+				continue
+			}
+
+			ok, hasSample := peerTargetOutcome(tr, proto)
+			if !hasSample {
+				continue
+			}
+			cohortKey := fmt.Sprintf("%s|%d", p.Country, p.ASN)
+			if cohortKey != "|0" {
+				cohortSet[cohortKey] = true
+			}
+			isSame := false
+			if asn > 0 {
+				isSame = p.ASN == asn
+			} else if country != "" {
+				isSame = strings.EqualFold(p.Country, country)
+			}
+			if isSame {
+				sameASN = append(sameASN, ok)
+			} else {
+				other = append(other, ok)
+			}
+			break
+		}
+	}
+	return sameASN, other, len(cohortSet)
+}
+
+func peerTargetOutcome(tr model.TargetDiagResult, proto string) (success bool, present bool) {
+	switch strings.ToLower(proto) {
+	case "dns":
+		if tr.DNS != nil {
+			bad := !tr.DNS.Success || (tr.DNS.DNS != nil && (tr.DNS.DNS.Diverged || tr.DNS.DNS.HasSinkholeIP))
+			return !bad, true
+		}
+	case "tcp":
+		if tr.TCPv4 != nil {
+			return tr.TCPv4.Success, true
+		}
+		if tr.TCPv6 != nil {
+			return tr.TCPv6.Success, true
+		}
+	case "tls":
+		if tr.TLS != nil {
+			return tr.TLS.Success, true
+		}
+	case "http":
+		if tr.HTTP != nil {
+			return tr.HTTP.Success, true
+		}
+	case "udp":
+		if tr.UDP != nil {
+			return tr.UDP.Success, true
+		}
+	case "quic":
+		if tr.QUIC != nil {
+			return tr.QUIC.Success, true
+		}
+	case "pmtu":
+		if tr.PMTU != nil && tr.PMTU.ErrorCode != model.ErrPMTUUnverifiable && (tr.PMTU.PMTU == nil || !tr.PMTU.PMTU.Unverifiable) {
+			return tr.PMTU.Success, true
+		}
+	case "mtr":
+		if tr.MTR != nil {
+			return tr.MTR.Success, true
+		}
+	}
+	// If the peer report is healthy on this target (even if only a subset of probes ran), count it as healthy.
+	if tr.Healthy {
+		return true, true
+	}
+	for _, v := range tr.Verdicts {
+		if v.Severity == model.SeverityCritical {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func boolSuccessRate(samples []bool) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	ok := 0
+	for _, s := range samples {
+		if s {
+			ok++
+		}
+	}
+	return math.Round((float64(ok)/float64(len(samples)))*10000) / 100
+}
+
+func applyPeerBaseline(td *TargetBaselineDiff, peerSame, peerOther []bool, distinctCohorts int, hasPoP, popOtherHealthy bool) {
+	hasPeer := len(peerSame) > 0 || len(peerOther) > 0
+	if len(peerSame) > 0 {
+		td.PeerSameASNSamples = len(peerSame)
+		td.PeerSameASNSuccessRate = boolSuccessRate(peerSame)
+	}
+	if len(peerOther) > 0 {
+		td.PeerOtherSamples = len(peerOther)
+		td.PeerOtherSuccessRate = boolSuccessRate(peerOther)
+	}
+
+	switch {
+	case hasPeer && hasPoP:
+		td.BaselineSource = "peer+pop"
+	case hasPeer:
+		td.BaselineSource = "peer"
+	case hasPoP:
+		td.BaselineSource = "pop"
+	default:
+		td.BaselineSource = "none"
+		return
+	}
+
+	if !hasPeer {
+		return
+	}
+
+	// Count failing peer reports in the same ASN/country cohort.
+	sameFails := 0
+	for _, ok := range peerSame {
+		if !ok {
+			sameFails++
+		}
+	}
+	allPeers := append(append([]bool(nil), peerSame...), peerOther...)
+	allPeerRate := boolSuccessRate(allPeers)
+	otherHealthy := (len(peerOther) > 0 && td.PeerOtherSuccessRate >= 80.0) || popOtherHealthy
+
+	// 1. Defeat Datacenter Bias: if multiple real users (>=2) in the same ASN/ISP are failing
+	//    (<60% peer success rate) while PoP or other ASNs are healthy, classify as ISP_REGIONAL_OUTAGE
+	//    even when cloud PoP probes look healthy.
+	if len(peerSame) >= 2 && sameFails >= 2 && td.PeerSameASNSuccessRate < 60.0 {
+		if otherHealthy || (!hasPoP && len(peerOther) == 0) {
+			if td.Assessment != string(ScopeOriginOrCDNOutage) {
+				td.Assessment = string(ScopeISPRegionalOutage)
+			}
+			return
+		}
+	}
+
+	// 2. Zero-Agent / Peer-only classification when no Cloud PoP baseline exists.
+	if !hasPoP {
+		switch {
+		case len(peerSame) >= 2 && td.PeerSameASNSuccessRate >= 80.0:
+			td.Assessment = string(ScopeSingleUserLocal)
+		case len(allPeers) >= 3 && distinctCohorts >= 2 && allPeerRate < 60.0:
+			td.Assessment = string(ScopeOriginOrCDNOutage)
+		case len(peerOther) >= 2 && td.PeerOtherSuccessRate >= 80.0 && len(peerSame) == 0:
+			td.Assessment = string(ScopeSingleUserLocal)
+		}
+	}
 }
 
 func failingProtocolsForTarget(r model.TargetDiagResult) []string {
