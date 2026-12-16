@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const appVersion = "0.2.0-phase2"
+const appVersion = "0.3.0-phase3"
 
 func main() {
 	rootCmd := &cobra.Command{
@@ -24,6 +24,8 @@ or 'vantaprobe diag' for multi-layer automated failure classification.`,
 	rootCmd.AddCommand(
 		newProbeCmd(),
 		newDiagCmd(),
+		newServerCmd(),
+		newAgentCmd(),
 		newVersionCmd(),
 	)
 

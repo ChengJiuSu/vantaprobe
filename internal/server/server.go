@@ -1,0 +1,414 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/ChengJiuSu/vantaprobe/internal/alert"
+	"github.com/ChengJiuSu/vantaprobe/internal/config"
+	"github.com/ChengJiuSu/vantaprobe/internal/storage"
+	"github.com/ChengJiuSu/vantaprobe/pkg/model"
+	"github.com/ChengJiuSu/vantaprobe/pkg/probe"
+)
+
+// Server is the VantaProbe control plane exposing REST APIs, Agent WebSocket Hub,
+// baseline diff ingestion, ASN alerting, and Prometheus /metrics.
+type Server struct {
+	cfg       *config.ServerConfig
+	store     storage.Store
+	geo       probe.GeoLookup
+	hub       *AgentHub
+	scheduler *Scheduler
+	alerter   *alert.Dispatcher
+	metrics   *Metrics
+	logger    *slog.Logger
+	mux       *http.ServeMux
+}
+
+// New constructs a Server wired with store, optional offline GeoLookup, alert dispatcher, and scheduler.
+func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, logger *slog.Logger) *Server {
+	if cfg == nil {
+		cfg = config.DefaultServerConfig()
+	}
+	if geo == nil {
+		geo = probe.NoopGeoLookup{}
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	metrics := NewMetrics()
+	hub := NewAgentHub(store, metrics, cfg.AgentToken, logger)
+	alerter := alert.NewDispatcher(cfg.Alert)
+	sched := NewScheduler(hub, cfg.ScheduledTasks, logger)
+
+	s := &Server{
+		cfg:       cfg,
+		store:     store,
+		geo:       geo,
+		hub:       hub,
+		scheduler: sched,
+		alerter:   alerter,
+		metrics:   metrics,
+		logger:    logger,
+		mux:       http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+// Hub returns the underlying AgentHub.
+func (s *Server) Hub() *AgentHub {
+	return s.hub
+}
+
+// StartScheduler starts periodic background probe tasks.
+func (s *Server) StartScheduler(ctx context.Context) {
+	s.scheduler.Start(ctx)
+}
+
+// StopScheduler waits for scheduler goroutines to exit after ctx cancellation.
+func (s *Server) StopScheduler() {
+	s.scheduler.Wait()
+}
+
+// Handler returns the HTTP handler for serving API, WebSocket, and metrics endpoints.
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
+	s.mux.HandleFunc("GET /api/v1/agent/ws", s.hub.HandleAgentWS)
+	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
+	s.mux.HandleFunc("POST /api/v1/tasks/dispatch", s.handleDispatchTask)
+	s.mux.HandleFunc("GET /api/v1/probes", s.handleListProbes)
+	s.mux.HandleFunc("POST /api/v1/reports", s.handleUploadReport)
+	s.mux.HandleFunc("GET /api/v1/reports", s.handleListReports)
+	s.mux.HandleFunc("GET /api/v1/reports/{id}", s.handleGetReport)
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"online_agents": s.hub.OnlineCount(),
+	})
+}
+
+func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	agents, err := s.store.ListAgents(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if agents == nil {
+		agents = []storage.AgentRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agents": agents,
+		"online": s.hub.OnlineCount(),
+	})
+}
+
+type dispatchRequest struct {
+	Selector   map[string]string  `json:"selector,omitempty"`
+	TimeoutSec int                `json:"timeout_sec,omitempty"`
+	Request    model.ProbeRequest `json:"request"`
+}
+
+func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.AdminToken != "" && !checkBearerOrQueryToken(r, s.cfg.AdminToken) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized admin token"})
+		return
+	}
+
+	var req dispatchRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if req.Request.Protocol == "" || req.Request.Target == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request.protocol and request.target are required"})
+		return
+	}
+
+	timeout := 15 * time.Second
+	if req.TimeoutSec > 0 && req.TimeoutSec <= 60 {
+		timeout = time.Duration(req.TimeoutSec) * time.Second
+	}
+	dctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	taskID, outcomes, err := s.hub.Dispatch(dctx, req.Selector, req.Request)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":  taskID,
+		"outcomes": outcomes,
+	})
+}
+
+func (s *Server) handleListProbes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := storage.ProbeRunFilter{
+		Target:   q.Get("target"),
+		Protocol: q.Get("protocol"),
+		Region:   q.Get("region"),
+		Country:  q.Get("country"),
+		Limit:    100,
+	}
+	if asnStr := q.Get("asn"); asnStr != "" {
+		if v, err := strconv.ParseUint(asnStr, 10, 64); err == nil {
+			filter.ASN = uint(v)
+		}
+	}
+	if limStr := q.Get("limit"); limStr != "" {
+		if v, err := strconv.Atoi(limStr); err == nil && v > 0 {
+			filter.Limit = v
+		}
+	}
+
+	runs, err := s.store.ListProbeRuns(r.Context(), filter)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if runs == nil {
+		runs = []storage.ProbeRunRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"probes": runs})
+}
+
+// UploadReportResponse is returned by POST /api/v1/reports.
+type UploadReportResponse struct {
+	ReportID     string        `json:"report_id"`
+	Country      string        `json:"country,omitempty"`
+	ASN          uint          `json:"asn,omitempty"`
+	ISP          string        `json:"isp,omitempty"`
+	ClientIPAnon string        `json:"client_ip_anon,omitempty"`
+	Scope        IncidentScope `json:"scope"`
+	Diff         *BaselineDiff `json:"diff"`
+	AlertFired   bool          `json:"alert_fired"`
+}
+
+func (s *Server) handleUploadReport(w http.ResponseWriter, r *http.Request) {
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read body failed"})
+		return
+	}
+
+	var report model.DiagReport
+	if err := json.Unmarshal(rawBody, &report); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid diagnostic report JSON: " + err.Error()})
+		return
+	}
+	if report.ReportID == "" {
+		report.ReportID = fmt.Sprintf("VP-%s-%s", time.Now().UTC().Format("20060102"), strings.ToUpper(newTaskID()[4:8]))
+	}
+	if report.OverallStatus == "" {
+		report.OverallStatus = "UNKNOWN"
+	}
+
+	// Resolve client network context (GeoIP + privacy anonymization).
+	clientIP := extractClientIP(r)
+	var (
+		country = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-VantaProbe-Country")))
+		isp     = strings.TrimSpace(r.Header.Get("X-VantaProbe-ISP"))
+		asn     uint
+	)
+	if asnHdr := strings.TrimSpace(r.Header.Get("X-VantaProbe-ASN")); asnHdr != "" {
+		if v, pErr := strconv.ParseUint(asnHdr, 10, 64); pErr == nil {
+			asn = uint(v)
+		}
+	}
+	if ip := net.ParseIP(clientIP); ip != nil {
+		if info, ok := s.geo.LookupIP(ip); ok {
+			if country == "" {
+				country = info.Country
+			}
+			if asn == 0 {
+				asn = info.ASN
+			}
+			if isp == "" {
+				isp = info.ISP
+			}
+		}
+	}
+	if country == "" {
+		country = strings.ToUpper(report.Region)
+	}
+
+	ipAnon := ""
+	if s.cfg.AnonymizeClientIP == nil || *s.cfg.AnonymizeClientIP {
+		ipAnon = AnonymizeIP(clientIP)
+	} else {
+		ipAnon = clientIP
+	}
+
+	// Compute baseline diff against recent distributed PoP runs.
+	window := config.ParseDurationOr(s.cfg.BaselineWindow, 30*time.Minute)
+	diff, err := ComputeBaselineDiff(r.Context(), s.store, &report, country, asn, window)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "baseline diff failed: " + err.Error()})
+		return
+	}
+
+	verdictCodes := collectUniqueCriticalVerdicts(&report)
+	reportJSON, _ := json.Marshal(&report)
+	diffJSON, _ := json.Marshal(diff)
+
+	rec := storage.DiagReportRecord{
+		ReportID:      report.ReportID,
+		ProfileName:   report.ProfileName,
+		Region:        report.Region,
+		Country:       country,
+		ASN:           asn,
+		ISP:           isp,
+		ClientIPAnon:  ipAnon,
+		OverallStatus: report.OverallStatus,
+		Scope:         string(diff.Scope),
+		VerdictCodes:  verdictCodes,
+		ReportJSON:    string(reportJSON),
+		DiffJSON:      string(diffJSON),
+		CreatedAt:     time.Now().UTC(),
+	}
+	if err := s.store.SaveDiagReport(r.Context(), rec); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist report failed: " + err.Error()})
+		return
+	}
+
+	// Update Prometheus metrics.
+	s.metrics.DiagReports.WithLabelValues(regionLabel(report.Region), report.OverallStatus, string(diff.Scope)).Inc()
+	asnStr := strconv.FormatUint(uint64(asn), 10)
+	for _, vc := range verdictCodes {
+		s.metrics.DiagVerdicts.WithLabelValues(regionLabel(country), asnStr, vc).Inc()
+	}
+
+	// Evaluate ASN aggregation alerting.
+	alertFired := false
+	if s.alerter.Enabled() && asn > 0 && len(verdictCodes) > 0 {
+		since := time.Now().UTC().Add(-s.alerter.Window())
+		for _, vc := range verdictCodes {
+			cnt, cErr := s.store.CountRecentReportsByASNVerdict(r.Context(), country, asn, vc, since)
+			if cErr != nil || cnt < s.alerter.Threshold() {
+				continue
+			}
+			fired, aErr := s.alerter.MaybeFire(r.Context(), alert.Event{
+				Country:        country,
+				ASN:            asn,
+				ISP:            isp,
+				VerdictCode:    vc,
+				ReportCount:    cnt,
+				Window:         s.alerter.Window(),
+				LatestReportID: report.ReportID,
+				Scope:          string(diff.Scope),
+				Summary:        diff.Summary,
+			})
+			if aErr != nil {
+				s.logger.Warn("alert webhook delivery error", "component", "alert", "err", aErr)
+			}
+			if fired {
+				alertFired = true
+				s.metrics.AlertsFired.WithLabelValues(regionLabel(country), asnStr, vc).Inc()
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, UploadReportResponse{
+		ReportID:     report.ReportID,
+		Country:      country,
+		ASN:          asn,
+		ISP:          isp,
+		ClientIPAnon: ipAnon,
+		Scope:        diff.Scope,
+		Diff:         diff,
+		AlertFired:   alertFired,
+	})
+}
+
+func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if limStr := r.URL.Query().Get("limit"); limStr != "" {
+		if v, err := strconv.Atoi(limStr); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	reports, err := s.store.ListDiagReports(r.Context(), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if reports == nil {
+		reports = []storage.DiagReportRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+func (s *Server) handleGetReport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := s.store.GetDiagReport(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if rec == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "report not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func collectUniqueCriticalVerdicts(r *model.DiagReport) []string {
+	var codes []string
+	for _, res := range r.Results {
+		for _, v := range res.Verdicts {
+			if v.Code == model.VerdictHealthy {
+				continue
+			}
+			c := string(v.Code)
+			if !slices.Contains(codes, c) {
+				codes = append(codes, c)
+			}
+		}
+	}
+	return codes
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			return first
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

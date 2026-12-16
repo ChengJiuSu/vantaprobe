@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ChengJiuSu/vantaprobe/internal/geoip"
+	"github.com/ChengJiuSu/vantaprobe/internal/server"
 	"github.com/ChengJiuSu/vantaprobe/pkg/diagnose"
 	"github.com/ChengJiuSu/vantaprobe/pkg/model"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/builtin"
@@ -20,6 +25,7 @@ func newDiagCmd() *cobra.Command {
 	var (
 		profilePath string
 		outPath     string
+		uploadURL   string
 		jsonOutput  bool
 		concurrency int
 		geoipASN    string
@@ -67,13 +73,23 @@ func newDiagCmd() *cobra.Command {
 				}
 			}
 
+			var uploadResp *server.UploadReportResponse
+			if uploadURL != "" {
+				uResp, uErr := uploadDiagReport(context.Background(), uploadURL, report)
+				if uErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: report upload failed: %v\n", uErr)
+				} else {
+					uploadResp = uResp
+				}
+			}
+
 			if jsonOutput {
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
 				return enc.Encode(report)
 			}
 
-			printDiagReport(report, outPath)
+			printDiagReport(report, outPath, uploadResp)
 			if report.OverallStatus == "CRITICAL" {
 				os.Exit(2)
 			}
@@ -84,6 +100,7 @@ func newDiagCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVarP(&profilePath, "profile", "p", "", "Path to diagnostic profile YAML/JSON file")
 	f.StringVarP(&outPath, "out", "o", "", "Write full structured JSON diagnostic bundle to file")
+	f.StringVar(&uploadURL, "upload", "", "Upload report to a VantaProbe server (e.g. http://server:8080) for baseline diff")
 	f.BoolVar(&jsonOutput, "json", false, "Print full JSON diagnostic report to stdout")
 	f.IntVar(&concurrency, "concurrency", 4, "Maximum targets to probe concurrently")
 	f.StringVar(&geoipASN, "geoip-asn", "", "Optional path to MaxMind GeoLite2-ASN.mmdb for MTR ASN annotations")
@@ -92,7 +109,7 @@ func newDiagCmd() *cobra.Command {
 	return cmd
 }
 
-func printDiagReport(r *model.DiagReport, outPath string) {
+func printDiagReport(r *model.DiagReport, outPath string, uploadResp *server.UploadReportResponse) {
 	fmt.Printf("=================================================================\n")
 	fmt.Printf("VantaProbe Diagnostic Report  |  ID: %s\n", r.ReportID)
 	fmt.Printf("Profile: %s  |  Region: %s  |  Status: %s  |  Duration: %.1fms\n",
@@ -145,6 +162,47 @@ func printDiagReport(r *model.DiagReport, outPath string) {
 	if outPath != "" {
 		fmt.Printf("Full JSON diagnostic bundle saved to: %s\n", outPath)
 	}
+	if uploadResp != nil {
+		fmt.Printf("Uploaded to VantaProbe Server | Report ID: %s | Scope: %s\n", uploadResp.ReportID, uploadResp.Scope)
+		if uploadResp.Diff != nil && uploadResp.Diff.Summary != "" {
+			fmt.Printf("  Baseline Diff: %s\n", uploadResp.Diff.Summary)
+		}
+	}
+}
+
+func uploadDiagReport(ctx context.Context, baseURL string, report *model.DiagReport) (*server.UploadReportResponse, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if !strings.HasSuffix(endpoint, "/api/v1/reports") {
+		endpoint += "/api/v1/reports"
+	}
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return nil, err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "VantaProbe-CLI/"+appVersion)
+
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out server.UploadReportResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func shortProbeCell(p *model.ProbeResult) string {

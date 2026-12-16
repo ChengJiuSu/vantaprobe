@@ -1,0 +1,121 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/ChengJiuSu/vantaprobe/pkg/model"
+)
+
+// ServerConfig holds runtime settings for `vantaprobe server`.
+type ServerConfig struct {
+	ListenAddr        string          `yaml:"listen_addr" json:"listen_addr"`
+	StorageDriver     string          `yaml:"storage_driver" json:"storage_driver"`
+	StorageDSN        string          `yaml:"storage_dsn" json:"storage_dsn"`
+	AgentToken        string          `yaml:"agent_token" json:"agent_token"`
+	AdminToken        string          `yaml:"admin_token" json:"admin_token"`
+	GeoIPASNPath      string          `yaml:"geoip_asn_path" json:"geoip_asn_path"`
+	GeoIPCityPath     string          `yaml:"geoip_city_path" json:"geoip_city_path"`
+	AnonymizeClientIP *bool           `yaml:"anonymize_client_ip" json:"anonymize_client_ip"`
+	BaselineWindow    string          `yaml:"baseline_window" json:"baseline_window"`
+	Alert             AlertConfig     `yaml:"alert" json:"alert"`
+	ScheduledTasks    []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
+}
+
+// AlertConfig configures ASN-level critical report aggregation and webhook delivery.
+type AlertConfig struct {
+	Enabled        bool            `yaml:"enabled" json:"enabled"`
+	Window         string          `yaml:"window" json:"window"`
+	Threshold      int             `yaml:"threshold" json:"threshold"`
+	Cooldown       string          `yaml:"cooldown" json:"cooldown"`
+	WebhookTargets []WebhookTarget `yaml:"webhooks" json:"webhooks"`
+}
+
+// WebhookTarget configures an outbound alert webhook (generic JSON, Lark/Feishu, or Slack).
+type WebhookTarget struct {
+	Name string `yaml:"name" json:"name"`
+	Type string `yaml:"type" json:"type"` // "generic", "lark", "slack"
+	URL  string `yaml:"url" json:"url"`
+}
+
+// ScheduledTask defines a recurring probe dispatched to matching online agents.
+type ScheduledTask struct {
+	Name     string             `yaml:"name" json:"name"`
+	Interval string             `yaml:"interval" json:"interval"`
+	Selector map[string]string  `yaml:"selector,omitempty" json:"selector,omitempty"`
+	Request  model.ProbeRequest `yaml:"request" json:"request"`
+}
+
+// DefaultServerConfig returns sensible single-binary defaults (SQLite + IP anonymization on).
+func DefaultServerConfig() *ServerConfig {
+	anon := true
+	return &ServerConfig{
+		ListenAddr:        ":8080",
+		StorageDriver:     "sqlite",
+		StorageDSN:        "vantaprobe.db",
+		AnonymizeClientIP: &anon,
+		BaselineWindow:    "30m",
+		Alert: AlertConfig{
+			Enabled:   false,
+			Window:    "10m",
+			Threshold: 3,
+			Cooldown:  "15m",
+		},
+	}
+}
+
+// LoadServerConfig reads a YAML server config file and fills missing defaults.
+func LoadServerConfig(path string) (*ServerConfig, error) {
+	cfg := DefaultServerConfig()
+	if path == "" {
+		return cfg, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read server config %q: %w", path, err)
+	}
+	if err := yaml.Unmarshal(raw, cfg); err != nil {
+		return nil, fmt.Errorf("parse server config %q: %w", path, err)
+	}
+	if cfg.ListenAddr == "" {
+		cfg.ListenAddr = ":8080"
+	}
+	if cfg.StorageDriver == "" {
+		cfg.StorageDriver = "sqlite"
+	}
+	if cfg.StorageDSN == "" {
+		cfg.StorageDSN = "vantaprobe.db"
+	}
+	if cfg.BaselineWindow == "" {
+		cfg.BaselineWindow = "30m"
+	}
+	if cfg.AnonymizeClientIP == nil {
+		anon := true
+		cfg.AnonymizeClientIP = &anon
+	}
+	if cfg.Alert.Window == "" {
+		cfg.Alert.Window = "10m"
+	}
+	if cfg.Alert.Threshold <= 0 {
+		cfg.Alert.Threshold = 3
+	}
+	if cfg.Alert.Cooldown == "" {
+		cfg.Alert.Cooldown = "15m"
+	}
+	return cfg, nil
+}
+
+// ParseDurationOr parses s into a time.Duration or returns fallback on empty/invalid input.
+func ParseDurationOr(s string, fallback time.Duration) time.Duration {
+	if s == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}

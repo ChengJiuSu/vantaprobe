@@ -1,0 +1,48 @@
+listen_addr: ":8080"
+storage_driver: "sqlite"
+storage_dsn: "vantaprobe.db"
+
+# Shared tokens for agent registration and admin on-demand task dispatch.
+agent_token: "change-me-agent-token"
+admin_token: "change-me-admin-token"
+
+# Optional offline MaxMind MMDB databases (leave empty to disable offline lookup).
+geoip_asn_path: ""
+geoip_city_path: ""
+
+# Privacy by default: masks player IPv4 to /24 and IPv6 to /48 before storing.
+anonymize_client_ip: true
+baseline_window: "30m"
+
+alert:
+  enabled: false
+  window: "10m"
+  threshold: 3
+  cooldown: "15m"
+  webhooks:
+    - name: "ops-lark"
+      type: "lark"
+      url: "https://open.feishu.cn/open-apis/bot/v2/hook/your-token"
+    - name: "ops-slack"
+      type: "slack"
+      url: "https://hooks.slack.com/services/T000/B000/XXX"
+
+scheduled_tasks:
+  - name: "ru-login-tls-check"
+    interval: "60s"
+    selector:
+      region: "RU"
+    request:
+      protocol: "tls"
+      target: "login.example.com"
+      port: 443
+      tls:
+        control_sni: "example.com"
+
+  - name: "eu-login-http-check"
+    interval: "60s"
+    selector:
+      region: "EU"
+    request:
+      protocol: "http"
+      target: "https://login.example.com/health"

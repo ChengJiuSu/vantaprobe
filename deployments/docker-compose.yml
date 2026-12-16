@@ -1,0 +1,58 @@
+services:
+  vantaprobe-server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: vantaprobe-server
+    ports:
+      - "8080:8080"
+    volumes:
+      - vantaprobe_data:/data
+    command:
+      - server
+      - --listen=:8080
+      - --dsn=/data/vantaprobe.db
+      - --agent-token=dev-agent-token
+      - --admin-token=dev-admin-token
+
+  agent-ru-mow:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    depends_on:
+      - vantaprobe-server
+    command:
+      - agent
+      - --server=http://vantaprobe-server:8080
+      - --token=dev-agent-token
+      - --id=pop-ru-mow-1
+      - --tags=region=RU,country=RU,asn=12389,isp=Rostelecom
+
+  agent-sea-sg:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    depends_on:
+      - vantaprobe-server
+    command:
+      - agent
+      - --server=http://vantaprobe-server:8080
+      - --token=dev-agent-token
+      - --id=pop-sea-sg-1
+      - --tags=region=SEA,country=SG,asn=7473,isp=Singtel
+
+  agent-eu-fra:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    depends_on:
+      - vantaprobe-server
+    command:
+      - agent
+      - --server=http://vantaprobe-server:8080
+      - --token=dev-agent-token
+      - --id=pop-eu-fra-1
+      - --tags=region=EU,country=DE,asn=3320,isp=DTAG
+
+volumes:
+  vantaprobe_data:

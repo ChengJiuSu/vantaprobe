@@ -1,0 +1,84 @@
+package storage
+
+import (
+	"context"
+	"time"
+)
+
+// AgentRecord persists metadata and liveness state for a distributed probe agent.
+type AgentRecord struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Region      string            `json:"region,omitempty"`
+	Country     string            `json:"country,omitempty"`
+	ASN         uint              `json:"asn,omitempty"`
+	ISP         string            `json:"isp,omitempty"`
+	Tags        map[string]string `json:"tags,omitempty"`
+	Version     string            `json:"version,omitempty"`
+	Status      string            `json:"status"` // "online" or "offline"
+	ConnectedAt time.Time         `json:"connected_at"`
+	LastSeenAt  time.Time         `json:"last_seen_at"`
+}
+
+// ProbeRunRecord persists a single distributed probe execution result.
+type ProbeRunRecord struct {
+	ID         int64     `json:"id"`
+	TaskID     string    `json:"task_id"`
+	AgentID    string    `json:"agent_id"`
+	Region     string    `json:"region,omitempty"`
+	Country    string    `json:"country,omitempty"`
+	ASN        uint      `json:"asn,omitempty"`
+	ISP        string    `json:"isp,omitempty"`
+	Target     string    `json:"target"`
+	Protocol   string    `json:"protocol"`
+	Success    bool      `json:"success"`
+	ErrorCode  string    `json:"error_code,omitempty"`
+	DurationMS float64   `json:"duration_ms"`
+	ResultJSON string    `json:"result_json"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ProbeRunFilter filters historical probe runs for baseline diffing and API queries.
+type ProbeRunFilter struct {
+	Target   string
+	Protocol string
+	Region   string
+	Country  string
+	ASN      uint
+	Since    time.Time
+	Limit    int
+}
+
+// DiagReportRecord persists an uploaded player/CLI diagnostic bundle and its baseline diff.
+type DiagReportRecord struct {
+	ReportID      string    `json:"report_id"`
+	ProfileName   string    `json:"profile_name"`
+	Region        string    `json:"region,omitempty"`
+	Country       string    `json:"country,omitempty"`
+	ASN           uint      `json:"asn,omitempty"`
+	ISP           string    `json:"isp,omitempty"`
+	ClientIPAnon  string    `json:"client_ip_anon,omitempty"`
+	OverallStatus string    `json:"overall_status"`
+	Scope         string    `json:"scope,omitempty"`
+	VerdictCodes  []string  `json:"verdict_codes,omitempty"`
+	ReportJSON    string    `json:"report_json"`
+	DiffJSON      string    `json:"diff_json,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// Store defines the pluggable persistence contract (SQLite default; PG+ClickHouse ready).
+type Store interface {
+	UpsertAgent(ctx context.Context, rec AgentRecord) error
+	MarkAgentOffline(ctx context.Context, agentID string, seenAt time.Time) error
+	ListAgents(ctx context.Context) ([]AgentRecord, error)
+
+	SaveProbeRun(ctx context.Context, rec ProbeRunRecord) error
+	ListProbeRuns(ctx context.Context, filter ProbeRunFilter) ([]ProbeRunRecord, error)
+
+	SaveDiagReport(ctx context.Context, rec DiagReportRecord) error
+	GetDiagReport(ctx context.Context, reportID string) (*DiagReportRecord, error)
+	ListDiagReports(ctx context.Context, limit int) ([]DiagReportRecord, error)
+	CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error)
+
+	Close() error
+}
