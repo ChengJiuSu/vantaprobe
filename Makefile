@@ -124,5 +124,13 @@ docker-up: ## Local demo: build once and launch Server + 3 simulated Agents on o
 docker-down: ## Stop and remove local demo Docker Compose stack
 	$(DOCKER_COMPOSE) -f deployments/docker-compose.yml down
 
+build-android-aar: ## Build Android AAR library from pkg/mobile (requires gomobile + Android NDK)
+	mkdir -p $(DIST_DIR)/mobile
+	gomobile bind -target=android -androidapi 23 -ldflags="-s -w" -o $(DIST_DIR)/mobile/vantaprobe.aar ./pkg/mobile
+
+build-ios-xcframework: ## Build iOS XCFramework from pkg/mobile (requires macOS + Xcode + gomobile)
+	mkdir -p $(DIST_DIR)/mobile
+	gomobile bind -target=ios -iosversion=13.0 -ldflags="-s -w" -o $(DIST_DIR)/mobile/VantaProbe.xcframework ./pkg/mobile
+
 clean: ## Remove build artifacts and coverage files
 	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out

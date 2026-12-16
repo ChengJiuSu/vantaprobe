@@ -53,6 +53,9 @@ func RenderHTMLReport(report *model.DiagReport, opts HTMLReportOptions) (string,
 		if tr.DNS != nil {
 			stages = append(stages, htmlStage{Label: "DNS", MS: tr.DNS.DurationMS, Color: "#38bdf8"})
 		}
+		if tr.Ping != nil && tr.Ping.Ping != nil {
+			stages = append(stages, htmlStage{Label: "Ping P50", MS: tr.Ping.Ping.P50MS, Color: "#06b6d4"})
+		}
 		if tr.TCPv4 != nil {
 			stages = append(stages, htmlStage{Label: "TCPv4", MS: tr.TCPv4.DurationMS, Color: "#4f8cff"})
 		}
@@ -163,7 +166,7 @@ var reportHTMLTmpl = template.Must(template.New("vantaprobe_report").Funcs(repor
 <body>
 <div class="wrap">
   <section class="card">
-    <h1>VantaProbe Diagnostic Report <span class="badge {{badgeClass .Report.OverallStatus}}">{{.Report.OverallStatus}}</span>{{if .Opts.BaselineScope}} <span class="badge {{badgeClass .Opts.BaselineScope}}">{{.Opts.BaselineScope}}</span>{{end}}</h1>
+    <h1>VantaProbe Diagnostic Report <span class="badge {{badgeClass .Report.OverallStatus}}">{{.Report.OverallStatus}}</span>{{if .Report.HealthScore}} <span class="badge b-info">Score {{.Report.HealthScore}}/100</span>{{end}}{{if .Opts.BaselineScope}} <span class="badge {{badgeClass .Opts.BaselineScope}}">{{.Opts.BaselineScope}}</span>{{end}}</h1>
     <div class="meta">
       <span>Report ID: {{.Report.ReportID}}</span>
       <span>Profile: {{.Report.ProfileName}}</span>
@@ -197,6 +200,60 @@ var reportHTMLTmpl = template.Must(template.New("vantaprobe_report").Funcs(repor
     {{end}}
   </section>
 
+  {{if .Report.NetEnv}}
+  <section class="card">
+    <h2>Client Network Environment, Local NICs &amp; Proxy Audit</h2>
+    <div class="meta">
+      {{if .Report.NetEnv.Platform}}<span>Platform: {{.Report.NetEnv.Platform}}</span>{{end}}
+      {{if .Report.NetEnv.DeviceModel}}<span>Device: {{.Report.NetEnv.DeviceModel}}</span>{{end}}
+      {{if .Report.NetEnv.OSVersion}}<span>OS: {{.Report.NetEnv.OSVersion}}</span>{{end}}
+      {{if .Report.NetEnv.ActiveNetworkType}}<span>Network: {{.Report.NetEnv.ActiveNetworkType}}</span>{{end}}
+      {{if .Report.NetEnv.DefaultGateway}}<span>Gateway: {{.Report.NetEnv.DefaultGateway}} ({{.Report.NetEnv.DefaultInterface}})</span>{{end}}
+      {{if .Report.NetEnv.DNSServers}}<span>DNS: {{range $i, $d := .Report.NetEnv.DNSServers}}{{if $i}}, {{end}}{{$d}}{{end}}</span>{{end}}
+    </div>
+    {{if .Report.NetEnv.SystemProxy}}
+    <div class="verdict" style="font-size:12px;">
+      <strong>Proxy &amp; VPN ({{.Report.NetEnv.SystemProxy.Source}}):</strong>
+      Proxy={{if .Report.NetEnv.SystemProxy.Enabled}}ON{{else}}OFF{{end}} |
+      VPN={{if .Report.NetEnv.SystemProxy.VPNActive}}ACTIVE{{else}}OFF{{end}}
+      {{if .Report.NetEnv.SystemProxy.HTTPProxy}} | HTTP={{.Report.NetEnv.SystemProxy.HTTPProxy}}{{end}}
+      {{if .Report.NetEnv.SystemProxy.PACURL}} | PAC={{.Report.NetEnv.SystemProxy.PACURL}}{{end}}
+    </div>
+    {{end}}
+    {{if .Report.NetEnv.Interfaces}}
+    <table>
+      <thead><tr><th>Interface</th><th>Type</th><th>MTU</th><th>IPv4</th><th>IPv6</th><th>VPN</th></tr></thead>
+      <tbody>
+      {{range .Report.NetEnv.Interfaces}}
+        <tr>
+          <td class="mono">{{.Name}}</td>
+          <td>{{.Type}}</td>
+          <td class="mono">{{.MTU}}</td>
+          <td class="mono">{{range $i, $ip := .IPv4s}}{{if $i}}, {{end}}{{$ip}}{{end}}</td>
+          <td class="mono">{{range $i, $ip := .IPv6s}}{{if $i}}, {{end}}{{$ip}}{{end}}</td>
+          <td>{{if .IsVPN}}<span class="badge b-warn">VPN</span>{{else}}-{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{end}}
+    {{if .Report.NetEnv.Checks}}
+    <table>
+      <thead><tr><th>Audit Check</th><th>Status</th><th>Details</th></tr></thead>
+      <tbody>
+      {{range .Report.NetEnv.Checks}}
+        <tr>
+          <td>{{.Label}}</td>
+          <td><span class="badge {{badgeClass .Status}}">{{.Status}}</span></td>
+          <td class="mono">{{.Details}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{end}}
+  </section>
+  {{end}}
+
   {{range .Targets}}
   <section class="card">
     <h2>
@@ -216,6 +273,25 @@ var reportHTMLTmpl = template.Must(template.New("vantaprobe_report").Funcs(repor
         <span>{{f1 .MS}}ms</span>
       </div>
       {{end}}
+    </div>
+    {{end}}
+
+    {{if and .Result.Ping .Result.Ping.Ping}}
+    <div class="meta" style="margin-top:8px;">
+      <span>Ping ({{.Result.Ping.Ping.Mode}}): {{.Result.Ping.Ping.Received}}/{{.Result.Ping.Ping.Sent}}</span>
+      <span>Loss: {{f1 .Result.Ping.Ping.LossPercent}}%</span>
+      <span>Min/P50/P95/Max: {{f1 .Result.Ping.Ping.MinMS}}/{{f1 .Result.Ping.Ping.P50MS}}/{{f1 .Result.Ping.Ping.P95MS}}/{{f1 .Result.Ping.Ping.MaxMS}}ms</span>
+      <span>Jitter: {{f1 .Result.Ping.Ping.JitterMS}}ms</span>
+    </div>
+    {{end}}
+
+    {{if and .Result.TLS .Result.TLS.TLS}}
+    <div class="meta" style="margin-top:6px;">
+      <span>TLS: {{if .Result.TLS.TLS.TLSVersion}}{{.Result.TLS.TLS.TLSVersion}}{{else}}TLS{{end}}{{if .Result.TLS.TLS.CipherSuite}} ({{.Result.TLS.TLS.CipherSuite}}){{end}}</span>
+      {{if .Result.TLS.TLS.ALPN}}<span>ALPN: {{.Result.TLS.TLS.ALPN}}</span>{{end}}
+      {{if .Result.TLS.TLS.CertIssuer}}<span>Issuer: {{.Result.TLS.TLS.CertIssuer}}</span>{{end}}
+      {{if .Result.TLS.TLS.CertSubject}}<span>Subject: {{.Result.TLS.TLS.CertSubject}}</span>{{end}}
+      <span>Cert Verified: {{if .Result.TLS.TLS.CertVerified}}Yes{{else}}No{{end}}</span>
     </div>
     {{end}}
 

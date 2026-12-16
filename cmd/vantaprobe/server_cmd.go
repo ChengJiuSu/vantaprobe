@@ -74,7 +74,12 @@ func newServerCmd() *cobra.Command {
 			}
 			defer geoReader.Close()
 
-			srv := server.New(cfg, store, geoReader, logger)
+			var geoLookup server.GeoLookupInterface = geoReader
+			if cfg.GeoIPFallbackAPI {
+				geoLookup = geoip.NewCachedFallbackLookup(geoReader, cfg.GeoIPFallbackURL)
+			}
+
+			srv := server.New(cfg, store, geoLookup, logger)
 
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()

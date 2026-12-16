@@ -30,6 +30,9 @@ import (
 	"github.com/ChengJiuSu/vantaprobe/web"
 )
 
+// GeoLookupInterface aliases probe.GeoLookup for server wiring convenience.
+type GeoLookupInterface = probe.GeoLookup
+
 // Server is the VantaProbe control plane exposing REST APIs, Agent WebSocket Hub,
 // baseline diff ingestion, ASN alerting, and Prometheus /metrics.
 type Server struct {
@@ -467,6 +470,10 @@ func (s *Server) ingestDiagReport(w http.ResponseWriter, r *http.Request, isAdmi
 	}
 	anonymize := s.cfg == nil || s.cfg.AnonymizeClientIP == nil || *s.cfg.AnonymizeClientIP
 	sanitizeDiagReport(&report, anonymize)
+	enrichReportMTRGeo(&report, s.geo)
+	if report.HealthScore == 0 && len(report.Results) > 0 {
+		report.HealthScore = diagnose.ComputeHealthScore(report.Results, report.ClientVerdicts)
+	}
 
 	// Resolve client network context (GeoIP + privacy anonymization).
 	if isAdminImport && report.Client.PublicIPv4 != "" && clientIP == "" {
@@ -929,6 +936,16 @@ func sanitizeDiagReport(r *model.DiagReport, anonymizeIP bool) {
 	for i := range r.Client.ProxyHints {
 		r.Client.ProxyHints[i] = probe.SanitizeTextURLs(r.Client.ProxyHints[i])
 	}
+	if r.NetEnv != nil && r.NetEnv.SystemProxy != nil {
+		sp := r.NetEnv.SystemProxy
+		sp.HTTPProxy = probe.SanitizeURL(sp.HTTPProxy)
+		sp.HTTPSProxy = probe.SanitizeURL(sp.HTTPSProxy)
+		sp.SOCKSProxy = probe.SanitizeURL(sp.SOCKSProxy)
+		sp.PACURL = probe.SanitizeURL(sp.PACURL)
+		for i := range sp.EnvProxies {
+			sp.EnvProxies[i] = probe.SanitizeTextURLs(sp.EnvProxies[i])
+		}
+	}
 	if anonymizeIP {
 		if r.Client.PublicIPv4 != "" {
 			if anon := AnonymizeIP(r.Client.PublicIPv4); anon != "" {
@@ -955,7 +972,7 @@ func sanitizeDiagReport(r *model.DiagReport, anonymizeIP bool) {
 	for i := range r.Results {
 		res := &r.Results[i]
 		res.Target.URL = probe.SanitizeURL(res.Target.URL)
-		for _, pr := range []*model.ProbeResult{res.DNS, res.TCPv4, res.TCPv6, res.TLS, res.HTTP, res.UDP, res.QUIC, res.MTR, res.PMTU} {
+		for _, pr := range []*model.ProbeResult{res.DNS, res.TCPv4, res.TCPv6, res.TLS, res.HTTP, res.UDP, res.QUIC, res.MTR, res.PMTU, res.Ping} {
 			sanitizeProbeResult(pr)
 		}
 		for j := range res.Verdicts {
@@ -1023,4 +1040,38 @@ func sanitizeHeaderMap(headers map[string]string) map[string]string {
 		return nil
 	}
 	return cleaned
+}
+
+// enrichReportMTRGeo enriches raw MTR hop IPs uploaded by mobile/desktop clients (which carry zero MMDB files)
+// with Country, City, ASN, ISP, and ASNChanged markers using the server's GeoIP database.
+func enrichReportMTRGeo(r *model.DiagReport, geo probe.GeoLookup) {
+	if r == nil || geo == nil {
+		return
+	}
+	for i := range r.Results {
+		mtrRes := r.Results[i].MTR
+		if mtrRes == nil || mtrRes.MTR == nil || len(mtrRes.MTR.Hops) == 0 {
+			continue
+		}
+		var prevASN uint
+		for j := range mtrRes.MTR.Hops {
+			h := &mtrRes.MTR.Hops[j]
+			if h.IP != "" && h.ASN == 0 && h.Country == "" {
+				if ip := net.ParseIP(strings.TrimSpace(h.IP)); ip != nil {
+					if info, ok := geo.LookupIP(ip); ok {
+						h.Country = info.Country
+						h.City = info.City
+						h.ASN = info.ASN
+						h.ISP = info.ISP
+					}
+				}
+			}
+			if h.ASN > 0 {
+				if prevASN > 0 && h.ASN != prevASN {
+					h.ASNChanged = true
+				}
+				prevASN = h.ASN
+			}
+		}
+	}
 }

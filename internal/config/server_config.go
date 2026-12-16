@@ -18,8 +18,10 @@ type ServerConfig struct {
 	ClickHouseURL     string          `yaml:"clickhouse_url" json:"clickhouse_url"`
 	AgentToken        string          `yaml:"agent_token" json:"agent_token"`
 	AdminToken        string          `yaml:"admin_token" json:"admin_token"`
-	GeoIPASNPath      string          `yaml:"geoip_asn_path" json:"geoip_asn_path"`
-	GeoIPCityPath     string          `yaml:"geoip_city_path" json:"geoip_city_path"`
+	GeoIPASNPath        string          `yaml:"geoip_asn_path" json:"geoip_asn_path"`
+	GeoIPCityPath       string          `yaml:"geoip_city_path" json:"geoip_city_path"`
+	GeoIPFallbackAPI    bool            `yaml:"geoip_fallback_api" json:"geoip_fallback_api"`
+	GeoIPFallbackURL    string          `yaml:"geoip_fallback_url" json:"geoip_fallback_url"`
 	AnonymizeClientIP   *bool           `yaml:"anonymize_client_ip" json:"anonymize_client_ip"`
 	BaselineWindow      string          `yaml:"baseline_window" json:"baseline_window"`
 	RetentionDays       int             `yaml:"retention_days" json:"retention_days"`

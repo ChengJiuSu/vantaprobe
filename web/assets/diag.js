@@ -2,23 +2,24 @@
   const I18N = {
     en: {
       title: 'VantaProbe Network Self-Check',
-      subtitle: 'Zero-Install End-User Network Diagnostics',
+      subtitle: 'Mobile & Web End-User Network Diagnostics',
       heroTitle: 'Test Your Real Network Connection',
-      heroDesc: 'Measures your real public IP (IPv4/IPv6), ISP/ASN, local DNS egress, DNS/TCP/HTTPS handshake timing, WebSocket jitter, and 16KB throttling directly from your network — no installation required.',
+      heroDesc: 'Measures your real public IP (IPv4/IPv6), ISP/ASN, DNS, latency/loss/jitter, TCP/TLS/HTTP timing, and client network environment. Inside Android/iOS App WebView, automatically unlocks full 11-module native diagnostics.',
       startBtn: 'Start Network Diagnosis',
       runningBtn: 'Diagnosing...',
       rerunBtn: 'Run Diagnosis Again',
       downloadBtn: 'Download Offline JSON',
       copyJsonBtn: 'Copy Diagnostic Code',
       copied: 'Copied!',
-      privacyNote: 'Privacy by default: No game tokens, cookies, or personal files are collected. Client IPs are anonymized (/24 or /48) on the server.',
+      privacyNote: 'Privacy by default: No game tokens, cookies, MAC/SSID, or personal files are collected. Client IPs are anonymized (/24 or /48) on the server.',
+      modulesTitle: '11-Module Network Diagnostic Checklist',
       ctxTitle: 'Your Network Identity & Environment',
       kPublicIP: 'Public Egress IP',
       kISP: 'Country / ASN / ISP',
       kStack: 'IPv4 / IPv6 Stack',
-      kLDNS: 'LDNS Egress',
-      kWSRTT: 'WS RTT / Jitter',
-      kClock: 'Clock Offset / Net',
+      kLDNS: 'LDNS / Local DNS',
+      kWSRTT: 'Latency / Loss / Jitter',
+      kClock: 'Clock / Network / Proxy',
       probesTitle: 'Endpoint Handshake & Latency Breakdown',
       legendText: 'DNS / TCP / TLS / TTFB (ms)',
       thTarget: 'Target',
@@ -33,30 +34,43 @@
       openShare: 'Open Shareable Report',
       stepEcho: 'Checking public egress IP, ASN & clock offset...',
       stepLDNS: 'Probing local DNS resolver egress...',
-      stepWS: 'Measuring continuous WebSocket RTT & jitter...',
+      stepWS: 'Measuring continuous WebSocket RTT, loss & jitter...',
       stepHTTP: 'Probing endpoint DNS/TCP/TLS/HTTP timing...',
       stepUpload: 'Uploading diagnostic report & comparing baseline...',
       done: 'Diagnosis complete.',
+      m1: 'Local Network & NICs',
+      m2: 'Public IP / ISP / ASN / Geo',
+      m3: 'DNS Resolution Check',
+      m4: 'Latency / Loss / Jitter',
+      m5: 'TCP Connectivity & Handshake',
+      m6: 'TLS Handshake & Certificate',
+      m7: 'HTTP Full-Stage Timing',
+      m8: 'Route Trace (MTR)',
+      m9: 'Proxy & VPN Detection',
+      m10: 'Comprehensive Diagnosis',
+      m11: 'Full Client Net-Env Audit',
+      appOnly: 'Requires Android/iOS App SDK or Desktop Doctor',
     },
     zh: {
       title: 'VantaProbe 网络一键自检',
-      subtitle: '零安装终端用户网络诊断与自动上报',
+      subtitle: '移动端与网页端全链路网络体检',
       heroTitle: '检测您的真实网络链路状态',
-      heroDesc: '直接从您当前真实网络采集公网 IP (IPv4/IPv6)、运营商 ASN、本地 DNS 出口、DNS/TCP/HTTPS 握手耗时、WebSocket 抖动及 16KB 限速特征，无需安装任何软件。',
+      heroDesc: '直接从您当前设备采集公网 IP (IPv4/IPv6)、运营商 ASN、DNS、延迟/丢包/抖动、TCP/TLS/HTTP 耗时与网络环境；在 Android / iOS App 内置页面打开时，自动启用原生 11 项全量体检。',
       startBtn: '开始一键网络检测',
       runningBtn: '正在检测中...',
       rerunBtn: '重新检测',
       downloadBtn: '下载离线 JSON 报告',
       copyJsonBtn: '复制离线诊断数据',
       copied: '已复制！',
-      privacyNote: '默认隐私保护：不采集游戏 Token、Cookie 或本地隐私文件，服务端自动对客户端 IP 做网段脱敏（/24 或 /48）。',
+      privacyNote: '默认隐私保护：不采集游戏 Token、Cookie、MAC/Wi-Fi 名称或本地文件；服务端自动对客户端 IP 做网段脱敏（/24 或 /48）。',
+      modulesTitle: '11 项网络诊断体检清单',
       ctxTitle: '您的网络出口画像与本地环境',
       kPublicIP: '公网出口 IP',
       kISP: '国家 / ASN / 运营商',
       kStack: 'IPv4 / IPv6 双栈',
-      kLDNS: '本地 DNS 出口',
-      kWSRTT: 'WS 延时 / 抖动',
-      kClock: '时钟偏移 / 网络类型',
+      kLDNS: '本地 DNS / 出口',
+      kWSRTT: '延迟 / 丢包 / 抖动',
+      kClock: '时钟 / 网络 / 代理',
       probesTitle: '目标节点握手与各阶段耗时拆解',
       legendText: 'DNS / TCP / TLS / TTFB (毫秒)',
       thTarget: '目标节点',
@@ -68,33 +82,46 @@
       uploadFail: '直接上报失败 — 已生成离线兜底包',
       uploadFailDesc: '当前网络无法连通上报节点。请点击“复制离线诊断数据”或“下载离线 JSON 报告”发给客服导入分析。',
       copyId: '复制报告 ID',
-      openShare: '查看只读分享报告',
+      openShare: '查看完整 11 项分享报告',
       stepEcho: '正在检测公网出口 IP、运营商与系统时钟偏移...',
       stepLDNS: '正在探测本地 DNS 解析器出口 IP...',
-      stepWS: '正在测试 WebSocket 连续延时与抖动...',
+      stepWS: '正在测试 WebSocket 连续延迟、丢包与抖动...',
       stepHTTP: '正在探测目标节点 DNS/TCP/HTTPS 握手与下载耗时...',
-      stepUpload: '正在上报诊断数据并进行基线比对...',
+      stepUpload: '正在上报诊断数据并进行双基线比对...',
       done: '网络诊断已完成。',
+      m1: '本地网络及网卡信息',
+      m2: '公网 IP、ISP、ASN、归属地',
+      m3: 'DNS 解析检测',
+      m4: '延迟、丢包、抖动',
+      m5: 'TCP 连通性及握手耗时',
+      m6: 'TLS 握手及证书检测',
+      m7: 'HTTP 全链路耗时',
+      m8: '路由追踪 (MTR)',
+      m9: '代理与 VPN 环境检测',
+      m10: '综合网络诊断',
+      m11: '客户端网络环境全面检查',
+      appOnly: '浏览器受限：请在 Android/iOS App 内或桌面 Doctor 中执行',
     },
     ru: {
       title: 'VantaProbe Самодиагностика сети',
-      subtitle: 'Диагностика сети игрока в браузере без установки',
+      subtitle: 'Мобильная и веб-диагностика сети',
       heroTitle: 'Проверьте реальное сетевое соединение',
-      heroDesc: 'Измеряет внешний IP (IPv4/IPv6), провайдера/ASN, выходной DNS, время DNS/TCP/HTTPS рукопожатия, джиттер WebSocket и 16KB троттлинг прямо из вашей сети.',
+      heroDesc: 'Измеряет внешний IP (IPv4/IPv6), провайдера/ASN, DNS, задержку/потери/джиттер и HTTP/TLS. Внутри Android/iOS App WebView автоматически запускается полная 11-модульная диагностика.',
       startBtn: 'Начать диагностику',
       runningBtn: 'Выполняется...',
       rerunBtn: 'Повторить диагностику',
       downloadBtn: 'Скачать JSON (офлайн)',
       copyJsonBtn: 'Скопировать код отчета',
       copied: 'Скопировано!',
-      privacyNote: 'Приватность: игровые токены и куки не собираются; IP анонимизируется (/24 или /48) на сервере.',
+      privacyNote: 'Приватность: игровые токены, куки и MAC/SSID не собираются; IP анонимизируется (/24 или /48) на сервере.',
+      modulesTitle: '11 модулей сетевой диагностики',
       ctxTitle: 'Профиль вашей сети',
       kPublicIP: 'Внешний IP',
       kISP: 'Страна / ASN / Провайдер',
       kStack: 'Стек IPv4 / IPv6',
-      kLDNS: 'Выходной DNS',
-      kWSRTT: 'WS RTT / Джиттер',
-      kClock: 'Сдвиг часов / Сеть',
+      kLDNS: 'Локальный DNS',
+      kWSRTT: 'Задержка / Потери / Джиттер',
+      kClock: 'Часы / Сеть / Прокси',
       probesTitle: 'Время рукопожатий и задержки по целям',
       legendText: 'DNS / TCP / TLS / TTFB (мс)',
       thTarget: 'Цель',
@@ -104,15 +131,27 @@
       verdictsTitle: 'Анализ причин и рекомендации',
       uploadOK: 'Отчет отправлен в поддержку',
       uploadFail: 'Прямая отправка не удалась — доступен офлайн-экспорт',
-      uploadFailDesc: 'Сеть не смогла достучаться до сервера отчетов. Скопируйте код или скачайте JSON и отправьте в поддержку.',
+      uploadFailDesc: 'Сеть не смогла достучаться до сервера. Скопируйте код или скачайте JSON и отправьте в поддержку.',
       copyId: 'Копировать ID отчета',
-      openShare: 'Открыть ссылку на отчет',
+      openShare: 'Открыть полный отчет',
       stepEcho: 'Определение внешнего IP, ASN и сдвига часов...',
       stepLDNS: 'Проверка выходного DNS-резолвера...',
-      stepWS: 'Измерение RTT и джиттера через WebSocket...',
+      stepWS: 'Измерение RTT, потерь и джиттера через WebSocket...',
       stepHTTP: 'Проверка DNS/TCP/TLS/HTTP задержек...',
       stepUpload: 'Отправка отчета и сравнение с базовой линией...',
       done: 'Диагностика завершена.',
+      m1: 'Локальная сеть и интерфейсы',
+      m2: 'Внешний IP, ISP, ASN, Гео',
+      m3: 'Проверка DNS',
+      m4: 'Задержка, потери, джиттер',
+      m5: 'TCP-соединение и рукопожатие',
+      m6: 'TLS-рукопожатие и сертификат',
+      m7: 'Полное время HTTP',
+      m8: 'Трассировка маршрута (MTR)',
+      m9: 'Проверка прокси и VPN',
+      m10: 'Комплексная диагностика',
+      m11: 'Полный аудит сетевой среды',
+      appOnly: 'Требуется Android/iOS App SDK или Desktop Doctor',
     },
   };
 
@@ -124,11 +163,38 @@
   let diagConfig = null;
   let lastReport = null;
   let ticketId = '';
+  let nativePendingResolve = null;
 
   const $ = (id) => document.getElementById(id);
 
   function t(key) {
     return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+  }
+
+  function detectNativeBridge() {
+    if (window.VantaProbeNative && typeof window.VantaProbeNative.runDiagnosis === 'function') {
+      return { type: 'android', label: 'Android Native SDK (11/11)' };
+    }
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vantaprobe) {
+      return { type: 'ios', label: 'iOS Native SDK (11/11)' };
+    }
+    return null;
+  }
+
+  function updateRuntimeBadge() {
+    const bridge = detectNativeBridge();
+    const badge = $('runtimeModeBadge');
+    const hint = $('modulesHint');
+    if (bridge) {
+      badge.classList.add('native');
+      badge.textContent = bridge.label;
+      if (hint) hint.textContent = '11/11 Native SDK';
+    } else {
+      badge.classList.remove('native');
+      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      badge.textContent = isMobile ? 'Mobile Browser Mode' : 'Browser Mode';
+      if (hint) hint.textContent = 'Web H5 + App SDK Ready';
+    }
   }
 
   function applyLang() {
@@ -137,6 +203,8 @@
       if (k) el.textContent = t(k);
     });
     $('langSelect').value = lang;
+    updateRuntimeBadge();
+    if (!lastReport) renderInitialModuleMatrix();
   }
 
   function showError(msg) {
@@ -154,6 +222,179 @@
     $('progressWrap').style.display = 'block';
     $('progressBar').style.width = `${Math.max(0, Math.min(100, pct))}%`;
     $('progressText').textContent = label || '';
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function statusBadge(status) {
+    const s = String(status || '').toUpperCase();
+    if (s === 'OK' || s === 'HEALTHY') return `<span class="badge b-ok">${escapeHtml(s)}</span>`;
+    if (s === 'WARN' || s === 'DEGRADED') return `<span class="badge b-warn">${escapeHtml(s)}</span>`;
+    if (s === 'FAIL' || s === 'CRITICAL') return `<span class="badge b-crit">${escapeHtml(s)}</span>`;
+    return `<span class="badge b-info">${escapeHtml(s || 'PENDING')}</span>`;
+  }
+
+  function renderModuleCards(items) {
+    const grid = $('moduleMatrix');
+    grid.innerHTML = items.map((m) => `
+      <div class="mod-card">
+        <div class="mod-head">
+          <span class="mod-name">${escapeHtml(m.title)}</span>
+          ${statusBadge(m.status)}
+        </div>
+        <div class="mod-detail mono">${escapeHtml(m.detail)}</div>
+      </div>
+    `).join('');
+  }
+
+  function renderInitialModuleMatrix() {
+    const isNative = !!detectNativeBridge();
+    const keys = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11'];
+    const webSupported = { m2: true, m3: true, m4: true, m7: true, m10: true, m11: true };
+    renderModuleCards(keys.map((k, idx) => ({
+      title: `${idx + 1}. ${t(k)}`,
+      status: isNative || webSupported[k] ? 'READY' : 'APP SDK',
+      detail: isNative || webSupported[k] ? '-' : t('appOnly'),
+    })));
+  }
+
+  function renderModulesFromReport(report, echoData) {
+    const c = report.client || {};
+    const env = report.net_env || null;
+    const results = report.results || [];
+    const isWeb = (c.source || 'web') === 'web';
+
+    // Module 1: Local NICs & Gateway
+    let m1St = isWeb ? 'APP SDK' : 'OK';
+    let m1Det = isWeb ? `Net=${c.network_type || 'unknown'} (${t('appOnly')})` : 'Enumerated';
+    if (env && Array.isArray(env.interfaces) && env.interfaces.length > 0) {
+      m1St = 'OK';
+      const first = env.interfaces[0];
+      m1Det = `${env.interfaces.length} NIC(s): ${first.name}(${first.type || '-'}, MTU ${first.mtu || '-'}) GW=${env.default_gateway || '-'}`;
+    }
+
+    // Module 2: Public IP / ISP / ASN / Geo
+    const pubIP = c.public_ipv4 || c.public_ipv6 || (echoData && echoData.client_ip) || '';
+    const ispInfo = [echoData && echoData.country, echoData && echoData.asn ? `AS${echoData.asn}` : '', echoData && echoData.isp].filter(Boolean).join(' · ');
+    const m2St = !pubIP ? 'FAIL' : (echoData && echoData.is_private_ip ? 'WARN' : 'OK');
+    const m2Det = pubIP ? `${pubIP}${ispInfo ? ' | ' + ispInfo : ''}` : 'Public IP unavailable';
+
+    // Module 3: DNS
+    const dnsRes = results.find((r) => r.dns);
+    let m3St = 'OK', m3Det = '';
+    if (dnsRes && dnsRes.dns) {
+      m3St = dnsRes.dns.success ? 'OK' : 'FAIL';
+      const ips = (dnsRes.dns.dns && dnsRes.dns.dns.local_ips) || [];
+      m3Det = `${dnsRes.dns.duration_ms}ms | IPs: ${ips.join(', ') || '-'}`;
+    } else {
+      m3Det = c.ldns_egress_ip ? `LDNS=${c.ldns_egress_ip}` : (c.local_resolver || 'browser DNS');
+    }
+
+    // Module 4: Latency / Loss / Jitter
+    const pingRes = results.find((r) => r.ping && r.ping.ping);
+    let m4St = 'OK', m4Det = '-';
+    if (pingRes) {
+      const pd = pingRes.ping.ping;
+      m4St = pingRes.ping.success ? 'OK' : 'FAIL';
+      m4Det = `${pd.mode} | P50=${pd.p50_ms}ms P95=${pd.p95_ms}ms Loss=${pd.loss_percent}% Jitter=${pd.jitter_ms}ms`;
+    } else if (c.ws_rtt_p50_ms) {
+      m4St = (c.ws_loss_percent || 0) > 10 ? 'WARN' : 'OK';
+      m4Det = `WS P50=${c.ws_rtt_p50_ms}ms P95=${c.ws_rtt_p95_ms}ms Loss=${c.ws_loss_percent || 0}% Jitter=${c.ws_jitter_ms || 0}ms`;
+    } else {
+      m4St = 'WARN';
+      m4Det = 'WebSocket ping unavailable';
+    }
+
+    // Module 5: TCP
+    const tcpRes = results.find((r) => r.tcp_v4 || r.tcp_v6);
+    let m5St = isWeb ? 'APP SDK' : 'OK';
+    let m5Det = isWeb ? t('appOnly') : '-';
+    if (tcpRes) {
+      const p4 = tcpRes.tcp_v4;
+      const p6 = tcpRes.tcp_v6;
+      const ok = (p4 && p4.success) || (p6 && p6.success);
+      m5St = ok ? 'OK' : 'FAIL';
+      m5Det = `v4=${p4 ? (p4.success ? p4.duration_ms + 'ms' : p4.error_code) : '-'} | v6=${p6 ? (p6.success ? p6.duration_ms + 'ms' : p6.error_code) : '-'}`;
+    }
+
+    // Module 6: TLS & Cert
+    const tlsRes = results.find((r) => r.tls && r.tls.tls);
+    let m6St = isWeb ? 'APP SDK' : 'OK';
+    let m6Det = isWeb ? t('appOnly') : '-';
+    if (tlsRes) {
+      const td = tlsRes.tls.tls;
+      m6St = tlsRes.tls.success ? 'OK' : 'FAIL';
+      m6Det = `${td.tls_version || 'TLS'} ${td.handshake_ms || tlsRes.tls.duration_ms}ms | Issuer=${td.cert_issuer || '-'} | Verified=${td.cert_verified ? 'Yes' : 'No'}`;
+    }
+
+    // Module 7: HTTP Full-Stage
+    const httpAll = results.filter((r) => r.http);
+    const httpOk = httpAll.length > 0 && httpAll.every((r) => r.http.success);
+    const m7St = httpAll.length === 0 ? 'WARN' : (httpOk ? 'OK' : 'FAIL');
+    const firstH = httpAll[0] && httpAll[0].http && httpAll[0].http.http;
+    const m7Det = firstH
+      ? `${httpAll.filter((r) => r.http.success).length}/${httpAll.length} OK | TTFB=${firstH.ttfb_ms}ms Total=${firstH.total_ms}ms (${firstH.protocol || '-'})`
+      : '-';
+
+    // Module 8: MTR Route Trace
+    const mtrRes = results.find((r) => r.mtr && r.mtr.mtr);
+    let m8St = isWeb ? 'APP SDK' : 'OK';
+    let m8Det = isWeb ? t('appOnly') : 'Not enabled in profile';
+    if (mtrRes) {
+      const md = mtrRes.mtr.mtr;
+      m8St = mtrRes.mtr.success ? 'OK' : 'WARN';
+      m8Det = `${md.probe_mode || 'mtr'} | ${(md.hops || []).length} hops | reached=${md.reached}`;
+    }
+
+    // Module 9: Proxy & VPN
+    let m9St = isWeb ? 'APP SDK' : 'OK';
+    let m9Det = isWeb ? `TZ=${c.timezone || '-'} (${t('appOnly')})` : 'Direct (no proxy/VPN)';
+    if (env && env.system_proxy) {
+      const sp = env.system_proxy;
+      if (sp.enabled || sp.vpn_active) {
+        m9St = 'WARN';
+        m9Det = [sp.enabled ? `Proxy(${sp.http_proxy || sp.pac_url || 'on'})` : '', sp.vpn_active ? `VPN(${(sp.vpn_interfaces || []).join(',')})` : ''].filter(Boolean).join(' | ');
+      } else {
+        m9St = 'OK';
+        m9Det = `Direct (${sp.source || 'verified'})`;
+      }
+    }
+
+    // Module 10: Comprehensive Diagnosis
+    const score = report.health_score != null ? report.health_score : (report.overall_status === 'HEALTHY' ? 100 : 60);
+    const m10St = report.overall_status === 'HEALTHY' ? 'OK' : (report.overall_status === 'DEGRADED' ? 'WARN' : 'FAIL');
+    const m10Det = `Score ${score}/100 | Status=${report.overall_status}`;
+
+    // Module 11: Full Client Environment Check
+    let m11St = 'OK', m11Det = `OS=${c.os || '-'} Clock=${c.clock_offset_ms || 0}ms`;
+    if (env && Array.isArray(env.checks) && env.checks.length > 0) {
+      const warns = env.checks.filter((ch) => ch.status === 'warn' || ch.status === 'fail');
+      m11St = warns.length > 0 ? 'WARN' : 'OK';
+      m11Det = `${env.checks.length - warns.length}/${env.checks.length} checks passed${warns.length ? ' (' + warns.map((w) => w.key).join(', ') + ')' : ''}`;
+    } else if (Math.abs(c.clock_offset_ms || 0) > 60000) {
+      m11St = 'WARN';
+      m11Det = `Clock skew ${c.clock_offset_ms}ms`;
+    }
+
+    renderModuleCards([
+      { title: `1. ${t('m1')}`, status: m1St, detail: m1Det },
+      { title: `2. ${t('m2')}`, status: m2St, detail: m2Det },
+      { title: `3. ${t('m3')}`, status: m3St, detail: m3Det },
+      { title: `4. ${t('m4')}`, status: m4St, detail: m4Det },
+      { title: `5. ${t('m5')}`, status: m5St, detail: m5Det },
+      { title: `6. ${t('m6')}`, status: m6St, detail: m6Det },
+      { title: `7. ${t('m7')}`, status: m7St, detail: m7Det },
+      { title: `8. ${t('m8')}`, status: m8St, detail: m8Det },
+      { title: `9. ${t('m9')}`, status: m9St, detail: m9Det },
+      { title: `10. ${t('m10')}`, status: m10St, detail: m10Det },
+      { title: `11. ${t('m11')}`, status: m11St, detail: m11Det },
+    ]);
   }
 
   function extractTicketFromURL() {
@@ -175,9 +416,7 @@
     try {
       const resp = await fetch(`/api/v1/diag/config?${qs.toString()}`, { cache: 'no-store' });
       const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       diagConfig = data;
       renderConfigMeta();
     } catch (err) {
@@ -215,6 +454,95 @@
     }
   }
 
+  // Global callbacks invoked by Android VantaProbeBridge.kt & iOS VantaProbeBridge.swift
+  window.__vpNativeProgress = function (pct, stage) {
+    setProgress(pct, stage);
+  };
+  window.__vpNativeComplete = function (resultJson, errMsg) {
+    if (nativePendingResolve) {
+      const fn = nativePendingResolve;
+      nativePendingResolve = null;
+      fn({ resultJson, errMsg });
+    }
+  };
+
+  async function runViaNativeBridge(bridge) {
+    const payload = JSON.stringify({
+      server_url: window.location.origin,
+      profile_name: (diagConfig && diagConfig.profile_name) || '',
+      ticket_id: ticketId || '',
+      lang,
+      full_audit: true,
+    });
+
+    const outcome = await new Promise((resolve) => {
+      nativePendingResolve = resolve;
+      if (bridge.type === 'android') {
+        window.VantaProbeNative.runDiagnosis(payload);
+      } else if (bridge.type === 'ios') {
+        window.webkit.messageHandlers.vantaprobe.postMessage(payload);
+      }
+    });
+
+    if (outcome.errMsg) throw new Error(outcome.errMsg);
+    const res = JSON.parse(outcome.resultJson || '{}');
+    const report = JSON.parse(res.report_json || '{}');
+    lastReport = report;
+    $('downloadBtn').style.display = 'inline-block';
+    $('copyJsonBtn').style.display = 'inline-block';
+
+    // Populate summary cards from native report
+    const c = report.client || {};
+    const env = report.net_env || {};
+    $('ctxIP').textContent = c.public_ipv4 || c.public_ipv6 || '-';
+    $('ctxISP').textContent = `${report.region || '-'} · ${env.platform || c.os || ''}`;
+    $('ctxStack').textContent = `v4=${c.has_ipv4 ? 'OK' : '-'} | v6=${c.has_ipv6 ? 'OK' : '-'} (${c.preferred_ip_version || '-'})`;
+    $('ctxLDNS').textContent = c.ldns_egress_ip || (c.local_resolvers || []).join(', ') || c.local_resolver || '-';
+    const firstPing = (report.results || []).find((r) => r.ping && r.ping.ping);
+    $('ctxWS').textContent = firstPing
+      ? `P50 ${firstPing.ping.ping.p50_ms}ms / Loss ${firstPing.ping.ping.loss_percent}% / Jitter ${firstPing.ping.ping.jitter_ms}ms`
+      : '-';
+    $('ctxClock').textContent = `${c.clock_offset_ms || 0}ms · ${c.network_type || env.active_network_type || '-'} · Proxy=${!!c.proxy_detected}`;
+
+    $('probeRows').innerHTML = '';
+    (report.results || []).forEach((r) => {
+      const h = (r.http && r.http.http) || {};
+      const rowData = {
+        target: r.target,
+        http: r.http || { error_code: r.healthy ? '' : 'FAIL' },
+        healthy: r.healthy,
+        _ui: {
+          timingRestricted: false,
+          connReused: false,
+          proto: h.protocol || (r.tls && r.tls.tls && r.tls.tls.tls_version) || 'tcp',
+          dnsMS: h.dns_ms || (r.dns && r.dns.duration_ms) || 0,
+          tcpMS: h.tcp_ms || (r.tcp_v4 && r.tcp_v4.duration_ms) || 0,
+          tlsMS: h.tls_ms || (r.tls && r.tls.tls && r.tls.tls.handshake_ms) || 0,
+          ttfbMS: h.ttfb_ms || 0,
+          totalMS: h.total_ms || (r.http && r.http.duration_ms) || 0,
+          statusCode: h.status_code || (r.healthy ? 'OK' : 'FAIL'),
+        },
+      };
+      $('probeRows').appendChild(renderProbeRow(rowData));
+    });
+
+    renderModulesFromReport(report, null);
+    renderVerdicts(report.client_verdicts || [], report.results || []);
+    renderUploadResult(
+      {
+        ok: !!res.uploaded,
+        error: res.upload_error,
+        data: {
+          report_id: res.report_id,
+          share_path: res.share_path,
+          scope: res.scope,
+          diff: { summary: res.baseline_summary, baseline_source: res.baseline_source },
+        },
+      },
+      report
+    );
+  }
+
   async function fetchEcho(url) {
     const t0 = Date.now();
     const ctrl = new AbortController();
@@ -244,7 +572,6 @@
   async function probeDNSEcho(domain) {
     if (!domain) return null;
     const tok = randomHexToken(16);
-    // Trigger browser DNS lookup for <tok>.<domain> (ignoring HTTP failure since only the DNS query matters).
     const triggerURL = `${window.location.protocol}//${tok}.${domain}/__vp_dns_echo`;
     try {
       const ctrl = new AbortController();
@@ -253,7 +580,6 @@
       clearTimeout(timer);
     } catch (_) {}
 
-    // Poll server for observed recursive resolver IP.
     for (let i = 0; i < 3; i++) {
       try {
         const resp = await fetch(`/api/v1/dns-echo/${tok}`, { cache: 'no-store' });
@@ -315,11 +641,7 @@
         }
         sent++;
         sendTS = performance.now();
-        try {
-          ws.send(`p:${sent}`);
-        } catch (_) {
-          done();
-        }
+        try { ws.send(`p:${sent}`); } catch (_) { done(); }
       };
 
       ws.onopen = () => sendNext();
@@ -364,28 +686,14 @@
     try {
       let resp;
       try {
-        resp = await fetch(fullURL, {
-          method: 'GET',
-          mode: 'cors',
-          cache: 'no-store',
-          credentials: 'omit',
-          signal: ctrl.signal,
-        });
+        resp = await fetch(fullURL, { method: 'GET', mode: 'cors', cache: 'no-store', credentials: 'omit', signal: ctrl.signal });
       } catch (corsErr) {
         if (ctrl.signal.aborted) throw corsErr;
-        // Fallback to no-cors reachability probe when third-party endpoint lacks CORS headers.
-        resp = await fetch(fullURL, {
-          method: 'GET',
-          mode: 'no-cors',
-          cache: 'no-store',
-          credentials: 'omit',
-          signal: ctrl.signal,
-        });
+        resp = await fetch(fullURL, { method: 'GET', mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: ctrl.signal });
       }
 
       if (resp.type === 'opaque') {
         ok = true;
-        statusCode = 0;
       } else {
         statusCode = resp.status;
         ['server', 'cf-ray', 'x-cache', 'via', 'alt-svc', 'x-served-by', 'x-amz-cf-pop'].forEach((h) => {
@@ -398,13 +706,11 @@
         if (statusCode === exp || (exp === 200 && statusCode >= 200 && statusCode < 400)) {
           ok = true;
         } else {
-          ok = false;
           errCode = 'HTTP_BAD_STATUS';
           errMsg = `HTTP ${statusCode}`;
         }
       }
     } catch (err) {
-      ok = false;
       if (ctrl.signal.aborted) {
         if (target.check_16kb_stall) {
           stalled16KB = true;
@@ -441,9 +747,7 @@
         connReused = true;
       }
       if (rt.responseStart > rt.requestStart) ttfbMS = round2(rt.responseStart - rt.requestStart);
-      if (!isSameOrigin && rt.responseStart === 0 && rt.connectEnd === 0) {
-        timingRestricted = true;
-      }
+      if (!isSameOrigin && rt.responseStart === 0 && rt.connectEnd === 0) timingRestricted = true;
     }
 
     const verdicts = [];
@@ -454,7 +758,7 @@
         confidence: 0.78,
         summary: 'Download stalled on large payload (>16KB) while smaller checks may pass.',
         evidence: [`target=${target.name}`, `total_ms=${totalMS}`],
-        recommendations: ['Verify ISP DPI throttling on this SNI/CDN edge', 'Run native VantaProbe CLI for raw TCP/TLS packet evidence'],
+        recommendations: ['Verify ISP DPI throttling on this SNI/CDN edge'],
       });
     } else if (!ok && (statusCode === 403 || statusCode === 451)) {
       verdicts.push({
@@ -481,15 +785,10 @@
         confidence: 0.7,
         summary: `Browser failed to reach ${target.name}: ${errMsg || errCode}`,
         evidence: [`error=${errMsg || errCode}`, `duration_ms=${totalMS}`],
-        recommendations: ['Check DNS, TLS handshake, or ISP blocking; escalate to native CLI diagnosis if needed'],
+        recommendations: ['Run inside App SDK or Desktop Doctor for raw TCP/TLS/MTR packet evidence'],
       });
     } else {
-      verdicts.push({
-        code: 'HEALTHY',
-        severity: 'info',
-        confidence: 0.9,
-        summary: `HTTP probe succeeded in ${totalMS}ms.`,
-      });
+      verdicts.push({ code: 'HEALTHY', severity: 'info', confidence: 0.9, summary: `HTTP probe succeeded in ${totalMS}ms.` });
     }
 
     return {
@@ -567,14 +866,6 @@
     return tr;
   }
 
-  function escapeHtml(s) {
-    return String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
   async function uploadWithFallback(report) {
     const urls = ['/api/v1/reports'];
     if (diagConfig && Array.isArray(diagConfig.fallback_upload_urls)) {
@@ -585,7 +876,6 @@
         }
       });
     }
-
     const headers = { 'Content-Type': 'application/json' };
     if (ticketId) headers['X-VantaProbe-Ticket'] = ticketId;
 
@@ -594,12 +884,7 @@
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 8000);
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(report),
-          signal: ctrl.signal,
-        });
+        const resp = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(report), signal: ctrl.signal });
         clearTimeout(timer);
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
@@ -629,153 +914,156 @@
     $('probeRows').innerHTML = '';
     showError('');
 
-    const startedAt = new Date();
-    const tStart = performance.now();
+    try {
+      const bridge = detectNativeBridge();
+      if (bridge) {
+        await runViaNativeBridge(bridge);
+        setProgress(100, t('done'));
+        return;
+      }
 
-    // 1. Public Egress Identity & Dual-Stack & Clock Skew
-    setProgress(15, t('stepEcho'));
-    const primaryEcho = await fetchEcho('/api/v1/echo');
-    const v4Echo = diagConfig.ipv4_echo_url ? await fetchEcho(diagConfig.ipv4_echo_url) : null;
-    const v6Echo = diagConfig.ipv6_echo_url ? await fetchEcho(diagConfig.ipv6_echo_url) : null;
+      const startedAt = new Date();
+      const tStart = performance.now();
 
-    let publicV4 = '', publicV6 = '', preferred = '', country = '', isp = '', asn = 0, clockOffsetMS = 0, isPrivateIP = false;
-    if (primaryEcho.ok && primaryEcho.data) {
-      const d = primaryEcho.data;
-      preferred = d.ip_version || '';
-      country = d.country || '';
-      asn = d.asn || 0;
-      isp = d.isp || '';
-      isPrivateIP = !!d.is_private_ip;
-      if (d.ip_version === 'ipv4') publicV4 = d.client_ip || '';
-      if (d.ip_version === 'ipv6') publicV6 = d.client_ip || '';
-      if (d.server_time_ms) clockOffsetMS = primaryEcho.clientMidMS - d.server_time_ms;
+      setProgress(15, t('stepEcho'));
+      const primaryEcho = await fetchEcho('/api/v1/echo');
+      const v4Echo = diagConfig.ipv4_echo_url ? await fetchEcho(diagConfig.ipv4_echo_url) : null;
+      const v6Echo = diagConfig.ipv6_echo_url ? await fetchEcho(diagConfig.ipv6_echo_url) : null;
+
+      let publicV4 = '', publicV6 = '', preferred = '', country = '', isp = '', asn = 0, clockOffsetMS = 0, isPrivateIP = false;
+      if (primaryEcho.ok && primaryEcho.data) {
+        const d = primaryEcho.data;
+        preferred = d.ip_version || '';
+        country = d.country || '';
+        asn = d.asn || 0;
+        isp = d.isp || '';
+        isPrivateIP = !!d.is_private_ip;
+        if (d.ip_version === 'ipv4') publicV4 = d.client_ip || '';
+        if (d.ip_version === 'ipv6') publicV6 = d.client_ip || '';
+        if (d.server_time_ms) clockOffsetMS = primaryEcho.clientMidMS - d.server_time_ms;
+      }
+      if (v4Echo && v4Echo.ok && v4Echo.data) publicV4 = v4Echo.data.client_ip || publicV4;
+      if (v6Echo && v6Echo.ok && v6Echo.data) publicV6 = v6Echo.data.client_ip || publicV6;
+
+      const tz = Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
+      const netType = detectNetworkType();
+
+      const ipText = publicV4 || publicV6 || 'Unavailable';
+      $('ctxIP').innerHTML = isPrivateIP
+        ? `${escapeHtml(ipText)} <span style="font-size:11px;color:var(--warn);font-weight:400;">(LAN/Proxy IP — check reverse proxy X-Forwarded-For / X-Real-IP)</span>`
+        : escapeHtml(ipText);
+      $('ctxISP').textContent = [country || 'N/A', asn ? `AS${asn}` : '', isp].filter(Boolean).join(' · ') || '-';
+      $('ctxStack').textContent = `v4=${publicV4 ? 'OK' : (v4Echo ? 'FAIL' : '-')} | v6=${publicV6 ? 'OK' : (v6Echo ? 'FAIL' : '-')} (${preferred || '-'})`;
+      $('ctxClock').textContent = `${clockOffsetMS >= 0 ? '+' : ''}${clockOffsetMS}ms · ${netType}`;
+
+      let ldns = null;
+      if (diagConfig.dns_echo_domain) {
+        setProgress(32, t('stepLDNS'));
+        ldns = await probeDNSEcho(diagConfig.dns_echo_domain);
+      }
+      $('ctxLDNS').textContent = (ldns && ldns.resolver_ip)
+        ? `${ldns.resolver_ip}${ldns.asn ? ` (AS${ldns.asn} ${ldns.country || ''})` : ''}`
+        : (diagConfig.dns_echo_domain ? 'No observation' : 'Not configured');
+
+      setProgress(50, t('stepWS'));
+      const wsRes = await probeWSJitter(10);
+      $('ctxWS').textContent = wsRes.ok
+        ? `P50 ${wsRes.p50MS}ms / Loss ${wsRes.lossPercent}% / Jitter ${wsRes.jitterMS}ms`
+        : 'WebSocket blocked / failed';
+
+      setProgress(65, t('stepHTTP'));
+      const targets = Array.isArray(diagConfig.targets) ? diagConfig.targets : [];
+      const results = [];
+      for (let i = 0; i < targets.length; i++) {
+        const res = await probeHTTPTarget(targets[i]);
+        results.push(res);
+        $('probeRows').appendChild(renderProbeRow(res));
+        setProgress(65 + Math.round(((i + 1) / Math.max(targets.length, 1)) * 22), t('stepHTTP'));
+      }
+
+      const clientVerdicts = [];
+      if (Math.abs(clockOffsetMS) > 60000) {
+        clientVerdicts.push({
+          code: 'CLOCK_SKEW_TLS_RISK',
+          severity: 'warning',
+          confidence: 0.95,
+          summary: `Device clock differs from server time by ${Math.round(clockOffsetMS / 1000)}s.`,
+          evidence: [`clock_offset_ms=${clockOffsetMS}`],
+          recommendations: ['Enable automatic OS date & time synchronization (NTP)'],
+        });
+      }
+      if (ldns && ldns.resolver_ip && ((country && ldns.country && country !== ldns.country) || (asn && ldns.asn && asn !== ldns.asn))) {
+        clientVerdicts.push({
+          code: 'LDNS_EGRESS_MISMATCH',
+          severity: 'warning',
+          confidence: 0.85,
+          summary: `Local DNS egress (${ldns.country || '?'} AS${ldns.asn || 0}) differs from your public IP (${country || '?'} AS${asn || 0}).`,
+          evidence: [`client=${country}/AS${asn}`, `ldns=${ldns.country}/AS${ldns.asn}`],
+          recommendations: ['Switch DNS to ISP default or an ECS-capable local resolver'],
+        });
+      }
+
+      const completedAt = new Date();
+      const hasCrit = results.some((r) => !r.healthy);
+      const hasWarn = clientVerdicts.some((v) => v.severity === 'warning') || !wsRes.ok;
+      const overallStatus = hasCrit ? 'CRITICAL' : (hasWarn ? 'DEGRADED' : 'HEALTHY');
+      const healthScore = Math.max(0, 100 - results.filter((r) => !r.healthy).length * 25 - clientVerdicts.length * 10 - (wsRes.ok ? 0 : 5));
+
+      const report = {
+        schema_version: 'v1',
+        report_id: `VP-WEB-${startedAt.toISOString().slice(0, 10).replace(/-/g, '')}-${randomHexToken(12).toUpperCase()}`,
+        profile_name: diagConfig.profile_name || 'web-self-check',
+        region: diagConfig.region || country || 'GLOBAL',
+        started_at: startedAt.toISOString(),
+        completed_at: completedAt.toISOString(),
+        duration_ms: round2(performance.now() - tStart),
+        health_score: healthScore,
+        client: {
+          source: 'web',
+          os: navigator.platform || 'browser',
+          arch: 'web',
+          has_ipv4: !!publicV4,
+          has_ipv6: !!publicV6,
+          local_resolver: 'browser',
+          public_ipv4: publicV4 || undefined,
+          public_ipv6: publicV6 || undefined,
+          preferred_ip_version: preferred || undefined,
+          ldns_egress_ip: ldns ? ldns.resolver_ip : undefined,
+          ldns_country: ldns ? ldns.country : undefined,
+          ldns_asn: ldns ? ldns.asn : undefined,
+          ldns_isp: ldns ? ldns.isp : undefined,
+          clock_offset_ms: clockOffsetMS,
+          timezone: tz || undefined,
+          network_type: netType,
+          user_agent: (navigator.userAgent || '').slice(0, 180),
+          ticket_id: ticketId || undefined,
+          ws_rtt_min_ms: wsRes.minMS || undefined,
+          ws_rtt_p50_ms: wsRes.p50MS || undefined,
+          ws_rtt_p95_ms: wsRes.p95MS || undefined,
+          ws_jitter_ms: wsRes.jitterMS || undefined,
+          ws_loss_percent: wsRes.lossPercent || undefined,
+        },
+        client_verdicts: clientVerdicts.length ? clientVerdicts : undefined,
+        results: results.map(({ _ui, ...clean }) => clean),
+        overall_status: overallStatus,
+      };
+      lastReport = report;
+      $('downloadBtn').style.display = 'inline-block';
+      $('copyJsonBtn').style.display = 'inline-block';
+
+      renderModulesFromReport(report, primaryEcho.data);
+      renderVerdicts(clientVerdicts, results);
+
+      setProgress(92, t('stepUpload'));
+      const up = await uploadWithFallback(report);
+      renderUploadResult(up, report);
+      setProgress(100, t('done'));
+    } catch (err) {
+      showError(err.message || String(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t('rerunBtn');
     }
-    if (v4Echo && v4Echo.ok && v4Echo.data) publicV4 = v4Echo.data.client_ip || publicV4;
-    if (v6Echo && v6Echo.ok && v6Echo.data) publicV6 = v6Echo.data.client_ip || publicV6;
-
-    const tz = Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
-    const netType = detectNetworkType();
-
-    const ipText = publicV4 || publicV6 || 'Unavailable';
-    $('ctxIP').innerHTML = isPrivateIP
-      ? `${escapeHtml(ipText)} <span style="font-size:11px;color:var(--warn);font-weight:400;">(LAN/Proxy IP — check reverse proxy X-Forwarded-For / X-Real-IP)</span>`
-      : escapeHtml(ipText);
-    $('ctxISP').textContent = [country || 'N/A', asn ? `AS${asn}` : '', isp].filter(Boolean).join(' · ') || '-';
-    $('ctxStack').textContent = `v4=${publicV4 ? 'OK' : (v4Echo ? 'FAIL' : '-')} | v6=${publicV6 ? 'OK' : (v6Echo ? 'FAIL' : '-')} (${preferred || '-'})`;
-    $('ctxClock').textContent = `${clockOffsetMS >= 0 ? '+' : ''}${clockOffsetMS}ms · ${netType}`;
-
-    // 2. Optional LDNS Egress Echo
-    let ldns = null;
-    if (diagConfig.dns_echo_domain) {
-      setProgress(32, t('stepLDNS'));
-      ldns = await probeDNSEcho(diagConfig.dns_echo_domain);
-    }
-    if (ldns && ldns.resolver_ip) {
-      $('ctxLDNS').textContent = `${ldns.resolver_ip}${ldns.asn ? ` (AS${ldns.asn} ${ldns.country || ''})` : ''}`;
-    } else {
-      $('ctxLDNS').textContent = diagConfig.dns_echo_domain ? 'No observation' : 'Not configured';
-    }
-
-    // 3. Continuous WebSocket RTT & Jitter
-    setProgress(50, t('stepWS'));
-    const wsRes = await probeWSJitter(10);
-    if (wsRes.ok) {
-      $('ctxWS').textContent = `P50 ${wsRes.p50MS}ms / P95 ${wsRes.p95MS}ms (Jitter ${wsRes.jitterMS}ms)`;
-    } else {
-      $('ctxWS').textContent = 'WebSocket blocked / failed';
-    }
-
-    // 4. Whitelisted HTTP(S) Targets (Resource Timing)
-    setProgress(65, t('stepHTTP'));
-    const targets = Array.isArray(diagConfig.targets) ? diagConfig.targets : [];
-    const results = [];
-    for (let i = 0; i < targets.length; i++) {
-      const res = await probeHTTPTarget(targets[i]);
-      results.push(res);
-      $('probeRows').appendChild(renderProbeRow(res));
-      setProgress(65 + Math.round(((i + 1) / Math.max(targets.length, 1)) * 22), t('stepHTTP'));
-    }
-
-    // 5. Client-Wide Environment Verdicts
-    const clientVerdicts = [];
-    if (Math.abs(clockOffsetMS) > 60000) {
-      clientVerdicts.push({
-        code: 'CLOCK_SKEW_TLS_RISK',
-        severity: 'warning',
-        confidence: 0.95,
-        summary: `Device clock differs from server time by ${Math.round(clockOffsetMS / 1000)}s — this can cause TLS/HTTPS certificate validation errors.`,
-        evidence: [`clock_offset_ms=${clockOffsetMS}`],
-        recommendations: ['Enable automatic OS date & time synchronization (NTP)'],
-      });
-    }
-    if (ldns && ldns.resolver_ip && ((country && ldns.country && country !== ldns.country) || (asn && ldns.asn && asn !== ldns.asn))) {
-      clientVerdicts.push({
-        code: 'LDNS_EGRESS_MISMATCH',
-        severity: 'warning',
-        confidence: 0.85,
-        summary: `Local DNS egress (${ldns.country || '?'} AS${ldns.asn || 0}) differs from your public IP (${country || '?'} AS${asn || 0}), which can cause suboptimal CDN routing.`,
-        evidence: [`client=${country}/AS${asn}`, `ldns=${ldns.country}/AS${ldns.asn}`],
-        recommendations: ['Switch DNS to ISP default or a local low-latency resolver supporting ECS'],
-      });
-    }
-
-    const completedAt = new Date();
-    const hasCrit = results.some((r) => !r.healthy);
-    const hasWarn = clientVerdicts.some((v) => v.severity === 'warning') || !wsRes.ok;
-    const overallStatus = hasCrit ? 'CRITICAL' : (hasWarn ? 'DEGRADED' : 'HEALTHY');
-
-    // Build canonical DiagReport compatible with VantaProbe Server & Diff Engine
-    const report = {
-      schema_version: 'v1',
-      report_id: `VP-WEB-${startedAt.toISOString().slice(0, 10).replace(/-/g, '')}-${randomHexToken(12).toUpperCase()}`,
-      profile_name: diagConfig.profile_name || 'web-self-check',
-      region: diagConfig.region || country || 'GLOBAL',
-      started_at: startedAt.toISOString(),
-      completed_at: completedAt.toISOString(),
-      duration_ms: round2(performance.now() - tStart),
-      client: {
-        source: 'web',
-        os: navigator.platform || 'browser',
-        arch: 'web',
-        has_ipv4: !!publicV4,
-        has_ipv6: !!publicV6,
-        local_resolver: 'browser',
-        public_ipv4: publicV4 || undefined,
-        public_ipv6: publicV6 || undefined,
-        preferred_ip_version: preferred || undefined,
-        ldns_egress_ip: ldns ? ldns.resolver_ip : undefined,
-        ldns_country: ldns ? ldns.country : undefined,
-        ldns_asn: ldns ? ldns.asn : undefined,
-        ldns_isp: ldns ? ldns.isp : undefined,
-        clock_offset_ms: clockOffsetMS,
-        timezone: tz || undefined,
-        network_type: netType,
-        user_agent: (navigator.userAgent || '').slice(0, 180),
-        ticket_id: ticketId || undefined,
-        ws_rtt_min_ms: wsRes.minMS || undefined,
-        ws_rtt_p50_ms: wsRes.p50MS || undefined,
-        ws_rtt_p95_ms: wsRes.p95MS || undefined,
-        ws_jitter_ms: wsRes.jitterMS || undefined,
-        ws_loss_percent: wsRes.lossPercent || undefined,
-      },
-      client_verdicts: clientVerdicts.length ? clientVerdicts : undefined,
-      results: results.map(({ _ui, ...clean }) => clean),
-      overall_status: overallStatus,
-    };
-    lastReport = report;
-    $('downloadBtn').style.display = 'inline-block';
-    $('copyJsonBtn').style.display = 'inline-block';
-
-    renderVerdicts(clientVerdicts, results);
-
-    // 6. Auto-Upload with Fallback
-    setProgress(92, t('stepUpload'));
-    const up = await uploadWithFallback(report);
-    renderUploadResult(up, report);
-
-    setProgress(100, t('done'));
-    btn.disabled = false;
-    btn.textContent = t('rerunBtn');
   }
 
   function renderVerdicts(clientVerdicts, results) {
@@ -791,7 +1079,7 @@
 
     $('verdictsCard').style.display = 'block';
     if (items.length === 0) {
-      list.innerHTML = `<div class="verdict-box ok"><strong>HEALTHY</strong> — All browser-level network checks passed cleanly.</div>`;
+      list.innerHTML = `<div class="verdict-box ok"><strong>HEALTHY</strong> — All network checks passed cleanly.</div>`;
       return;
     }
     items.forEach((v) => {
@@ -812,6 +1100,13 @@
     card.style.display = 'block';
     const actions = $('uploadActions');
     actions.innerHTML = '';
+
+    const sb = $('scoreBadge');
+    if (report && report.health_score != null) {
+      sb.style.display = 'inline-flex';
+      sb.className = 'score-ring' + (report.health_score < 60 ? ' crit' : (report.health_score < 90 ? ' warn' : ''));
+      sb.textContent = `Health ${report.health_score}/100`;
+    }
 
     if (up.ok && up.data) {
       card.classList.remove('failed');

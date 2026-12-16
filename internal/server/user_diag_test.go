@@ -430,3 +430,82 @@ func TestExtractClientIP_DockerProxyCloudflareAndSpoofProtection(t *testing.T) {
 		t.Fatalf("expected ScopeHealthy when all targets succeeded, got %+v", diff)
 	}
 }
+
+func TestServerEnrichesMobileMTRHopsAndSanitizesNetEnvProxy(t *testing.T) {
+	store, err := storage.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.DefaultServerConfig()
+	geo := staticGeoLookup{
+		entries: map[string]probe.GeoInfo{
+			"198.51.100.1": {Country: "RU", ASN: 12389, ISP: "Rostelecom"},
+			"203.0.113.10": {Country: "DE", ASN: 3320, ISP: "Deutsche Telekom"},
+		},
+	}
+	srv := New(cfg, store, geo, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	rep := model.DiagReport{
+		SchemaVersion: "v1",
+		ReportID:      "VP-MOB-MTR-1",
+		ProfileName:   "mobile-full",
+		OverallStatus: "HEALTHY",
+		Client:        model.ClientContext{Source: "android-sdk", OS: "android", Arch: "arm64"},
+		NetEnv: &model.ClientNetEnv{
+			Platform: "android",
+			SystemProxy: &model.SystemProxyInfo{
+				Enabled:   true,
+				HTTPProxy: "http://bob:topsecret@127.0.0.1:7890",
+			},
+		},
+		Results: []model.TargetDiagResult{
+			{
+				Target:  model.DiagTarget{Name: "login", Host: "login.example.com", Port: 443},
+				Healthy: true,
+				MTR: &model.ProbeResult{
+					Protocol: "mtr",
+					Success:  true,
+					MTR: &model.MTRDetails{
+						ProbeMode: "tcp-fallback",
+						Hops: []model.MTRHop{
+							{TTL: 1, IP: "198.51.100.1", AvgMS: 12},
+							{TTL: 2, IP: "203.0.113.10", AvgMS: 58},
+						},
+					},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(rep)
+	resp, err := http.Post(ts.URL+"/api/v1/reports", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", resp.StatusCode)
+	}
+
+	rec, err := store.GetDiagReport(context.Background(), "VP-MOB-MTR-1")
+	if err != nil || rec == nil {
+		t.Fatalf("get saved report failed: %v", err)
+	}
+	if strings.Contains(rec.ReportJSON, "topsecret") {
+		t.Fatalf("NetEnv proxy secret leaked into stored report: %s", rec.ReportJSON)
+	}
+	var saved model.DiagReport
+	if err := json.Unmarshal([]byte(rec.ReportJSON), &saved); err != nil {
+		t.Fatal(err)
+	}
+	hops := saved.Results[0].MTR.MTR.Hops
+	if hops[0].ASN != 12389 || hops[0].Country != "RU" || hops[1].ASN != 3320 || !hops[1].ASNChanged {
+		t.Fatalf("expected server-side MTR GeoIP/ASN enrichment & ASNChanged, got %+v", hops)
+	}
+	if saved.HealthScore != 100 {
+		t.Fatalf("expected computed HealthScore=100, got %d", saved.HealthScore)
+	}
+}

@@ -135,6 +135,12 @@ var translations = map[Lang]map[model.VerdictCode]localizedCopy{
 				"如遇地区误判或高延迟，建议临时关闭代理/VPN 后重新检测对比",
 			},
 		},
+		model.VerdictHostsHijack: {
+			SummaryTemplate: "检测到本机 hosts 文件存在目标域名静态映射（%s），已绕过正常 DNS 解析",
+			Recommendations: []string{
+				"检查系统 hosts 文件，清理残留或失效的加速器/手动域名绑定条目",
+			},
+		},
 		model.VerdictUnknownFailure: {
 			SummaryTemplate: "访问 %s 出现未归类的网络异常",
 			Recommendations: []string{
@@ -253,6 +259,12 @@ var translations = map[Lang]map[model.VerdictCode]localizedCopy{
 			SummaryTemplate: "На устройстве обнаружен локальный прокси или VPN-интерфейс (%s)",
 			Recommendations: []string{
 				"При геоблокировке или высокой задержке повторите проверку с отключенным VPN/прокси",
+			},
+		},
+		model.VerdictHostsHijack: {
+			SummaryTemplate: "Обнаружена статическая запись в файле hosts для целевого домена (%s)",
+			Recommendations: []string{
+				"Проверьте системный файл hosts и удалите устаревшие записи для игровых доменов",
 			},
 		},
 		model.VerdictUnknownFailure: {

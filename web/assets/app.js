@@ -471,7 +471,7 @@
       var diff = rec.diff_json ? JSON.parse(rec.diff_json) : null;
 
       var html = '<div class="detail-box">';
-      html += "<h3>Report " + esc(rec.report_id) + " " + statusBadge(rec.overall_status) + " " + statusBadge(rec.scope);
+      html += "<h3>Report " + esc(rec.report_id) + " " + statusBadge(rec.overall_status) + (report.health_score ? (' <span class="badge b-info">Score ' + esc(report.health_score) + "/100</span>") : "") + " " + statusBadge(rec.scope);
       if (rec.share_token) {
         var shareHref = "/s/" + encodeURIComponent(rec.share_token);
         html += ' <a href="' + shareHref + '" target="_blank" rel="noopener" class="badge b-info" style="text-decoration:none;">Open Read-Only Share Link ↗</a>';
@@ -496,6 +496,26 @@
         var srcBadge = diff.baseline_source ? (' <span class="badge b-info">source: ' + esc(diff.baseline_source) + "</span>") : "";
         html += "<p><strong>Baseline Diff:</strong> " + esc(diff.summary) + srcBadge + "</p>";
       }
+      if (report.net_env) {
+        var ne = report.net_env;
+        html += '<div style="margin:10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel);">';
+        html += "<strong>Client Network Environment (" + esc(ne.platform || "-") + (ne.device_model ? " · " + esc(ne.device_model) : "") + ")</strong>";
+        var neBits = [];
+        if (ne.active_network_type) neBits.push("Net=" + ne.active_network_type);
+        if (ne.default_gateway) neBits.push("GW=" + ne.default_gateway + (ne.default_interface ? " (" + ne.default_interface + ")" : ""));
+        if (ne.dns_servers && ne.dns_servers.length) neBits.push("DNS=" + ne.dns_servers.join(","));
+        if (ne.system_proxy) neBits.push("Proxy=" + (ne.system_proxy.enabled ? "ON" : "OFF") + " VPN=" + (ne.system_proxy.vpn_active ? "ON" : "OFF"));
+        if (ne.hosts_matches && ne.hosts_matches.length) neBits.push("HostsOverrides=" + ne.hosts_matches.length);
+        if (neBits.length) html += '<div class="mono" style="font-size:12px;color:var(--muted);margin-top:4px;">' + esc(neBits.join("  |  ")) + "</div>";
+        if (ne.interfaces && ne.interfaces.length > 0) {
+          html += '<table class="std" style="margin-top:6px;"><thead><tr><th>NIC</th><th>Type</th><th>MTU</th><th>IPv4</th><th>IPv6</th></tr></thead><tbody>';
+          ne.interfaces.forEach(function (ic) {
+            html += '<tr><td class="mono">' + esc(ic.name) + "</td><td>" + esc(ic.type || "-") + (ic.is_vpn ? ' <span class="badge b-warn">VPN</span>' : "") + '</td><td class="mono">' + esc(ic.mtu || "-") + '</td><td class="mono">' + esc((ic.ipv4s || []).join(", ") || "-") + '</td><td class="mono">' + esc((ic.ipv6s || []).join(", ") || "-") + "</td></tr>";
+          });
+          html += "</tbody></table>";
+        }
+        html += "</div>";
+      }
       if (Array.isArray(report.client_verdicts) && report.client_verdicts.length > 0) {
         html += '<div style="margin:10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel);">';
         html += "<strong>Client Environment Findings</strong>";
@@ -518,6 +538,7 @@
 
         var stages = [];
         if (tr.dns) stages.push(["DNS", tr.dns.duration_ms || 0, "#38bdf8"]);
+        if (tr.ping && tr.ping.ping) stages.push(["Ping P50", tr.ping.ping.p50_ms || 0, "#06b6d4"]);
         if (tr.tcp_v4) stages.push(["TCPv4", tr.tcp_v4.duration_ms || 0, "#4f8cff"]);
         if (tr.tls && tr.tls.tls) stages.push(["TLS HS", tr.tls.tls.handshake_ms || 0, "#a855f7"]);
         if (tr.http && tr.http.http) {
@@ -535,6 +556,14 @@
           });
           html += "</div>";
         }
+        if (tr.ping && tr.ping.ping) {
+          var pd = tr.ping.ping;
+          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:6px;">Ping (' + esc(pd.mode) + "): " + esc(pd.received) + "/" + esc(pd.sent) + " | Loss " + esc(pd.loss_percent) + "% | Min/P50/P95/Max " + esc(pd.min_ms) + "/" + esc(pd.p50_ms) + "/" + esc(pd.p95_ms) + "/" + esc(pd.max_ms) + "ms | Jitter " + esc(pd.jitter_ms) + "ms</div>";
+        }
+        if (tr.tls && tr.tls.tls) {
+          var td = tr.tls.tls;
+          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;">TLS: ' + esc(td.tls_version || "-") + " " + esc(td.cipher_suite || "") + (td.alpn ? " [" + esc(td.alpn) + "]" : "") + (td.cert_issuer ? " | Issuer: " + esc(td.cert_issuer) : "") + " | Verified: " + (td.cert_verified ? "Yes" : "No") + "</div>";
+        }
 
         if (tr.mtr && tr.mtr.mtr && tr.mtr.mtr.hops && tr.mtr.mtr.hops.length > 0) {
           html += '<div style="margin-top:8px;"><strong>MTR Path (' + esc(tr.mtr.mtr.probe_mode) + '):</strong><table class="std"><thead><tr><th>TTL</th><th>IP</th><th>ASN / ISP</th><th>Country</th><th>Loss</th><th>Avg RTT</th></tr></thead><tbody>';
@@ -551,6 +580,14 @@
           (v.evidence || []).forEach(function (e) { html += '<div class="mono" style="color:var(--muted);">• ' + esc(e) + "</div>"; });
           (v.recommendations || []).forEach(function (a) { html += '<div style="color:#93c5fd;">→ ' + esc(a) + "</div>"; });
           html += "</div>";
+        }
+        if (tr.ping && tr.ping.ping) {
+          var pd = tr.ping.ping;
+          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:6px;">Ping (' + esc(pd.mode) + "): " + esc(pd.received) + "/" + esc(pd.sent) + " | Loss " + esc(pd.loss_percent) + "% | Min/P50/P95/Max " + esc(pd.min_ms) + "/" + esc(pd.p50_ms) + "/" + esc(pd.p95_ms) + "/" + esc(pd.max_ms) + "ms | Jitter " + esc(pd.jitter_ms) + "ms</div>";
+        }
+        if (tr.tls && tr.tls.tls) {
+          var td = tr.tls.tls;
+          html += '<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;">TLS: ' + esc(td.tls_version || "-") + " " + esc(td.cipher_suite || "") + (td.alpn ? " [" + esc(td.alpn) + "]" : "") + (td.cert_issuer ? " | Issuer: " + esc(td.cert_issuer) : "") + " | Verified: " + (td.cert_verified ? "Yes" : "No") + "</div>";
         });
         html += "</div>";
       });

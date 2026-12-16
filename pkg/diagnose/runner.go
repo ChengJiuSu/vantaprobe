@@ -21,9 +21,11 @@ import (
 
 // Runner orchestrates executing a multi-target DiagProfile across layered probers and analyzes verdicts.
 type Runner struct {
-	Registry      *probe.Registry
-	Concurrency   int
-	ClientOptions ClientContextOptions
+	Registry       *probe.Registry
+	Concurrency    int
+	EnablePing     bool // Run ping latency/loss/jitter burst on all targets even if CheckPing is unset
+	ForceFullAudit bool // Enable ping + MTR across targets for comprehensive 11-module doctor/mobile audits
+	ClientOptions  ClientContextOptions
 }
 
 // NewRunner creates a Runner backed by the given prober registry.
@@ -95,7 +97,8 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 
 	startedAt := time.Now().UTC()
 	clientCtx, echoMeta := collectEnrichedClientContext(ctx, profile, r.ClientOptions)
-	clientVerdicts := AnalyzeClientContext(clientCtx, echoMeta.Country, echoMeta.ASN)
+	netEnv := CollectClientNetEnv(profile, &clientCtx, r.ClientOptions.PlatformNetEnv)
+	clientVerdicts := AnalyzeClientContextWithEnv(clientCtx, netEnv, echoMeta.Country, echoMeta.ASN)
 
 	conc := r.Concurrency
 	if conc <= 0 {
@@ -119,6 +122,7 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 
 	completedAt := time.Now().UTC()
 	overall := computeOverallStatus(results, clientVerdicts)
+	healthScore := ComputeHealthScore(results, clientVerdicts)
 
 	return &model.DiagReport{
 		SchemaVersion:  model.SchemaVersion,
@@ -128,7 +132,9 @@ func (r *Runner) RunProfile(ctx context.Context, profile *model.DiagProfile) (*m
 		StartedAt:      startedAt,
 		CompletedAt:    completedAt,
 		DurationMS:     probe.DurationMS(completedAt.Sub(startedAt)),
+		HealthScore:    healthScore,
 		Client:         clientCtx,
+		NetEnv:         netEnv,
 		ClientVerdicts: clientVerdicts,
 		Results:        results,
 		OverallStatus:  overall,
@@ -150,6 +156,7 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 	quicProber, hasQUIC := r.Registry.Get("quic")
 	mtrProber, hasMTR := r.Registry.Get("mtr")
 	pmtuProber, hasPMTU := r.Registry.Get("pmtu")
+	pingProber, hasPing := r.Registry.Get("ping")
 
 	resolvedV4 := ""
 	resolvedV6 := ""
@@ -324,8 +331,24 @@ func (r *Runner) runTarget(ctx context.Context, profile *model.DiagProfile, tgt 
 		out.PMTU = probeResultOrError("pmtu", tgt.Host, res, err)
 	}
 
+	// Step 7.5: Continuous latency/loss/jitter burst (ICMP with automatic TCP burst fallback).
+	if hasPing && (tgt.CheckPing || r.EnablePing || r.ForceFullAudit) && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+		res, err := pingProber.Probe(ctx, model.ProbeRequest{
+			Protocol:  "ping",
+			Target:    tgt.Host,
+			Port:      tgt.Port,
+			Timeout:   timeout,
+			ResolveIP: activeIP,
+			Ping: &model.PingRequestOptions{
+				Count:    6,
+				Interval: 60 * time.Millisecond,
+			},
+		})
+		out.Ping = probeResultOrError("ping", tgt.Host, res, err)
+	}
+
 	// Step 8: Optional MTR hop-by-hop trace with GeoIP/ASN enrichment.
-	if hasMTR && tgt.CheckMTR && (out.DNS == nil || out.DNS.Success || activeIP != "") {
+	if hasMTR && (tgt.CheckMTR || r.ForceFullAudit) && (out.DNS == nil || out.DNS.Success || activeIP != "") {
 		res, err := mtrProber.Probe(ctx, model.ProbeRequest{
 			Protocol:  "mtr",
 			Target:    tgt.Host,

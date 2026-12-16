@@ -27,6 +27,9 @@ auth:
 # Optional offline MaxMind MMDB databases (leave empty to disable offline lookup).
 geoip_asn_path: ""
 geoip_city_path: ""
+# Optional cached HTTPS GeoIP API fallback (ipwho.is) when local MMDB files are absent (resolves public IP Country/ASN/ISP).
+geoip_fallback_api: false
+geoip_fallback_url: ""
 
 # Privacy by default: masks player IPv4 to /24 and IPv6 to /48 before storing.
 anonymize_client_ip: true

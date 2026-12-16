@@ -20,15 +20,16 @@ import (
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe"
 )
 
-// ClientContextOptions configures optional active client-context enrichment (echo/LDNS/source/ticket).
+// ClientContextOptions configures optional active client-context enrichment (echo/LDNS/source/ticket/mobile platform env).
 type ClientContextOptions struct {
-	Source        string // defaults to "cli"
-	TicketID      string
-	EchoURL       string // e.g. "https://diag.example.com/api/v1/echo"
-	IPv4EchoURL   string
-	IPv6EchoURL   string
-	DNSEchoDomain string
-	HTTPClient    *http.Client
+	Source         string // defaults to "cli"
+	TicketID       string
+	EchoURL        string // e.g. "https://diag.example.com/api/v1/echo"
+	IPv4EchoURL    string
+	IPv6EchoURL    string
+	DNSEchoDomain  string
+	PlatformNetEnv *model.ClientNetEnv // Optional native OS env injected by Android/iOS bridge
+	HTTPClient     *http.Client
 }
 
 type echoPayload struct {
@@ -136,7 +137,29 @@ func collectEnrichedClientContext(ctx context.Context, profile *model.DiagProfil
 
 // AnalyzeClientContext evaluates client-wide environment anomalies (clock skew, LDNS egress mismatch, active proxy/VPN).
 func AnalyzeClientContext(c model.ClientContext, clientCountry string, clientASN uint) []model.Verdict {
+	return AnalyzeClientContextWithEnv(c, nil, clientCountry, clientASN)
+}
+
+// AnalyzeClientContextWithEnv evaluates both client context and comprehensive net_env findings (including hosts overrides).
+func AnalyzeClientContextWithEnv(c model.ClientContext, env *model.ClientNetEnv, clientCountry string, clientASN uint) []model.Verdict {
 	var verdicts []model.Verdict
+
+	if env != nil && len(env.HostsMatches) > 0 {
+		var ev []string
+		for _, m := range env.HostsMatches {
+			ev = append(ev, fmt.Sprintf("hosts_override=%s->%s", m.Host, m.MappedIP))
+		}
+		verdicts = append(verdicts, model.Verdict{
+			Code:       model.VerdictHostsHijack,
+			Severity:   model.SeverityWarning,
+			Confidence: 0.98,
+			Summary:    fmt.Sprintf("Static hosts-file override detected for %d diagnostic target(s); DNS resolution is bypassed", len(env.HostsMatches)),
+			Evidence:   ev,
+			Recommendations: []string{
+				"Inspect OS hosts file (/etc/hosts or C:\\Windows\\System32\\drivers\\etc\\hosts) and remove stale entries for game/service domains",
+			},
+		})
+	}
 
 	if math.Abs(float64(c.ClockOffsetMS)) > 60000 {
 		sec := c.ClockOffsetMS / 1000

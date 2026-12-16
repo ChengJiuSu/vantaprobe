@@ -24,6 +24,7 @@ or 'vantaprobe diag' for multi-layer automated failure classification.`,
 	rootCmd.AddCommand(
 		newProbeCmd(),
 		newDiagCmd(),
+		newDoctorCmd(),
 		newServerCmd(),
 		newAgentCmd(),
 		newVersionCmd(),

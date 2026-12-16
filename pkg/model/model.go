@@ -31,6 +31,8 @@ const (
 	ErrHTTPFailed         ErrorCode = "HTTP_FAILED"
 	ErrUDPTimeout         ErrorCode = "UDP_TIMEOUT"
 	ErrUDPHighLoss        ErrorCode = "UDP_HIGH_LOSS"
+	ErrPingTimeout        ErrorCode = "PING_TIMEOUT"
+	ErrPingHighLoss       ErrorCode = "PING_HIGH_LOSS"
 	ErrPMTUReduced        ErrorCode = "PMTU_REDUCED"
 	ErrPMTUUnverifiable   ErrorCode = "PMTU_UNVERIFIABLE"
 	ErrPrivilegeDegraded  ErrorCode = "PRIVILEGE_DEGRADED"
@@ -61,6 +63,15 @@ type ProbeRequest struct {
 	QUIC *QUICRequestOptions `json:"quic,omitempty" yaml:"quic,omitempty"`
 	MTR  *MTRRequestOptions  `json:"mtr,omitempty" yaml:"mtr,omitempty"`
 	PMTU *PMTURequestOptions `json:"pmtu,omitempty" yaml:"pmtu,omitempty"`
+	Ping *PingRequestOptions `json:"ping,omitempty" yaml:"ping,omitempty"`
+}
+
+// PingRequestOptions tunes continuous latency/loss/jitter burst probing (ICMP with automatic TCP burst fallback).
+type PingRequestOptions struct {
+	Count                int           `json:"count,omitempty" yaml:"count,omitempty"`
+	Interval             time.Duration `json:"interval,omitempty" yaml:"interval,omitempty"`
+	PreferMode           string        `json:"prefer_mode,omitempty" yaml:"prefer_mode,omitempty"` // "auto", "icmp", "tcp"
+	LossThresholdPercent float64       `json:"loss_threshold_percent,omitempty" yaml:"loss_threshold_percent,omitempty"`
 }
 
 // DNSRequestOptions tunes DNS probing behavior.
@@ -164,6 +175,23 @@ type ProbeResult struct {
 	QUIC *QUICDetails `json:"quic,omitempty"`
 	MTR  *MTRDetails  `json:"mtr,omitempty"`
 	PMTU *PMTUDetails `json:"pmtu,omitempty"`
+	Ping *PingDetails `json:"ping,omitempty"`
+}
+
+// PingDetails holds continuous RTT quantile, packet-loss, and jitter statistics.
+type PingDetails struct {
+	RemoteAddr         string  `json:"remote_addr,omitempty"`
+	Mode               string  `json:"mode"` // "icmp-dgram", "icmp-raw", "tcp-burst"
+	CapabilityDegraded bool    `json:"capability_degraded,omitempty"`
+	Sent               int     `json:"sent"`
+	Received           int     `json:"received"`
+	LossPercent        float64 `json:"loss_percent"`
+	MinMS              float64 `json:"min_ms,omitempty"`
+	AvgMS              float64 `json:"avg_ms,omitempty"`
+	P50MS              float64 `json:"p50_ms,omitempty"`
+	P95MS              float64 `json:"p95_ms,omitempty"`
+	MaxMS              float64 `json:"max_ms,omitempty"`
+	JitterMS           float64 `json:"jitter_ms,omitempty"`
 }
 
 // DNSDetails holds detailed DNS resolution and poisoning-comparison evidence.
@@ -347,6 +375,7 @@ const (
 	VerdictClockSkewTLSRisk         VerdictCode = "CLOCK_SKEW_TLS_RISK"
 	VerdictLDNSEgressMismatch       VerdictCode = "LDNS_EGRESS_MISMATCH"
 	VerdictLocalProxyOrVPN          VerdictCode = "LOCAL_PROXY_OR_VPN"
+	VerdictHostsHijack              VerdictCode = "LOCAL_HOSTS_HIJACK"
 	VerdictUnknownFailure           VerdictCode = "UNKNOWN_NETWORK_FAILURE"
 )
 
@@ -407,6 +436,7 @@ type DiagTarget struct {
 	QUICPort           int      `json:"quic_port,omitempty" yaml:"quic_port,omitempty"`
 	CheckMTR           bool     `json:"check_mtr,omitempty" yaml:"check_mtr,omitempty"`
 	CheckPMTU          bool     `json:"check_pmtu,omitempty" yaml:"check_pmtu,omitempty"`
+	CheckPing          bool     `json:"check_ping,omitempty" yaml:"check_ping,omitempty"`
 	PMTUPort           int      `json:"pmtu_port,omitempty" yaml:"pmtu_port,omitempty"`
 	PMTUExpectReply    bool     `json:"pmtu_expect_reply,omitempty" yaml:"pmtu_expect_reply,omitempty"`
 	InsecureSkipVerify bool     `json:"insecure_skip_verify,omitempty" yaml:"insecure_skip_verify,omitempty"`
@@ -456,11 +486,69 @@ type TargetDiagResult struct {
 	QUIC     *ProbeResult   `json:"quic,omitempty"`
 	MTR      *ProbeResult   `json:"mtr,omitempty"`
 	PMTU     *ProbeResult   `json:"pmtu,omitempty"`
+	Ping     *ProbeResult   `json:"ping,omitempty"`
 	Verdicts []Verdict      `json:"verdicts"`
 	Healthy  bool           `json:"healthy"`
 }
 
-// DiagReport is the complete, portable diagnostic bundle produced by `vantaprobe diag` or Web self-check.
+// NetworkInterfaceInfo describes one active non-loopback local network interface (privacy-safe: no MAC/SSID).
+type NetworkInterfaceInfo struct {
+	Name   string   `json:"name"`
+	Type   string   `json:"type,omitempty"` // "wifi", "cellular", "ethernet", "vpn", "virtual", "unknown"
+	MTU    int      `json:"mtu,omitempty"`
+	Flags  string   `json:"flags,omitempty"`
+	IPv4s  []string `json:"ipv4s,omitempty"`
+	IPv6s  []string `json:"ipv6s,omitempty"`
+	IsUp   bool     `json:"is_up"`
+	IsVPN  bool     `json:"is_vpn,omitempty"`
+}
+
+// SystemProxyInfo summarizes OS-level proxy settings, env proxy vars, PAC URL, and VPN tunnel state.
+type SystemProxyInfo struct {
+	Enabled       bool     `json:"enabled"`
+	HTTPProxy     string   `json:"http_proxy,omitempty"`
+	HTTPSProxy    string   `json:"https_proxy,omitempty"`
+	SOCKSProxy    string   `json:"socks_proxy,omitempty"`
+	PACURL        string   `json:"pac_url,omitempty"`
+	BypassList    []string `json:"bypass_list,omitempty"`
+	EnvProxies    []string `json:"env_proxies,omitempty"`
+	VPNActive     bool     `json:"vpn_active,omitempty"`
+	VPNInterfaces []string `json:"vpn_interfaces,omitempty"`
+	Source        string   `json:"source,omitempty"` // "windows-registry", "macos-scutil", "android-linkprops", "ios-cfnetwork", "env"
+}
+
+// HostsEntryMatch records a static hosts-file override strictly matching one of the diagnostic profile targets.
+type HostsEntryMatch struct {
+	Host     string `json:"host"`
+	MappedIP string `json:"mapped_ip"`
+}
+
+// EnvCheckItem is a single pass/warn/fail line item in the comprehensive client network environment audit.
+type EnvCheckItem struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Status  string `json:"status"` // "ok", "warn", "fail", "na"
+	Details string `json:"details,omitempty"`
+}
+
+// ClientNetEnv captures the comprehensive host/mobile network environment audit (NICs, gateway, proxy, hosts, checks).
+type ClientNetEnv struct {
+	Platform          string                 `json:"platform,omitempty"` // "android", "ios", "windows", "darwin", "linux", "web"
+	DeviceModel       string                 `json:"device_model,omitempty"`
+	OSVersion         string                 `json:"os_version,omitempty"`
+	ActiveNetworkType string                 `json:"active_network_type,omitempty"` // "wifi", "cellular", "ethernet", "vpn", "unknown"
+	DefaultGateway    string                 `json:"default_gateway,omitempty"`
+	DefaultInterface  string                 `json:"default_interface,omitempty"`
+	GatewayReachable  *bool                  `json:"gateway_reachable,omitempty"`
+	LocalDNSReachable *bool                  `json:"local_dns_reachable,omitempty"`
+	DNSServers        []string               `json:"dns_servers,omitempty"`
+	Interfaces        []NetworkInterfaceInfo `json:"interfaces,omitempty"`
+	SystemProxy       *SystemProxyInfo       `json:"system_proxy,omitempty"`
+	HostsMatches      []HostsEntryMatch      `json:"hosts_matches,omitempty"`
+	Checks            []EnvCheckItem         `json:"checks,omitempty"`
+}
+
+// DiagReport is the complete, portable diagnostic bundle produced by `vantaprobe diag`, mobile SDK, or Web self-check.
 type DiagReport struct {
 	SchemaVersion  string             `json:"schema_version"`
 	ReportID       string             `json:"report_id"`
@@ -469,7 +557,9 @@ type DiagReport struct {
 	StartedAt      time.Time          `json:"started_at"`
 	CompletedAt    time.Time          `json:"completed_at"`
 	DurationMS     float64            `json:"duration_ms"`
+	HealthScore    int                `json:"health_score,omitempty"`
 	Client         ClientContext      `json:"client"`
+	NetEnv         *ClientNetEnv      `json:"net_env,omitempty"`
 	ClientVerdicts []Verdict          `json:"client_verdicts,omitempty"`
 	Results        []TargetDiagResult `json:"results"`
 	OverallStatus  string             `json:"overall_status"`

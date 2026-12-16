@@ -2,23 +2,32 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>VantaProbe — One-Click Network Self-Check</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>VantaProbe — Mobile &amp; Web Network Diagnostics</title>
 <link rel="stylesheet" href="/assets/styles.css" />
 <style>
-  .diag-wrap { max-width: 960px; margin: 0 auto; padding: 20px 18px 64px; }
+  .diag-wrap { max-width: 980px; margin: 0 auto; padding: 16px 14px 64px; }
   .hero {
-    background: linear-gradient(145deg, rgba(79,140,255,0.14), rgba(124,58,237,0.08));
+    background: linear-gradient(145deg, rgba(79,140,255,0.16), rgba(124,58,237,0.09));
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 22px 24px;
-    margin-bottom: 18px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
   }
-  .hero h2 { margin: 0 0 6px; font-size: 20px; }
-  .hero p { margin: 0 0 14px; color: var(--muted); font-size: 13.5px; }
+  .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .hero h2 { margin: 0 0 6px; font-size: 19px; }
+  .hero p { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+  .mode-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    background: rgba(79,140,255,0.18); color: #93c5fd; border: 1px solid rgba(79,140,255,0.35);
+  }
+  .mode-pill.native {
+    background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.4);
+  }
   .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-  .btn-lg { padding: 10px 18px; font-size: 14px; border-radius: 8px; }
-  .privacy-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .btn-lg { padding: 11px 20px; font-size: 14px; border-radius: 8px; }
+  .privacy-note { font-size: 11.5px; color: var(--muted); margin-top: 10px; }
   .ticket-banner {
     display: none;
     margin-bottom: 14px;
@@ -39,7 +48,7 @@
   }
   .ctx-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
     gap: 10px;
   }
   .ctx-item {
@@ -49,9 +58,34 @@
     padding: 10px 12px;
   }
   .ctx-item .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .ctx-item .v { font-size: 14px; font-weight: 600; margin-top: 4px; word-break: break-word; }
+  .ctx-item .v { font-size: 13.5px; font-weight: 600; margin-top: 4px; word-break: break-word; }
+  .mod-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+  }
+  .mod-card {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .mod-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .mod-name { font-size: 13px; font-weight: 700; }
+  .mod-detail { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .score-ring {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 14px; font-weight: 700;
+    padding: 3px 10px; border-radius: 999px;
+    background: rgba(34,197,94,0.14); color: #86efac; border: 1px solid rgba(34,197,94,0.35);
+  }
+  .score-ring.warn { background: rgba(245,158,11,0.16); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+  .score-ring.crit { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
   .timing-bar {
-    display: flex; height: 8px; width: 120px; border-radius: 4px; overflow: hidden;
+    display: flex; height: 8px; width: 110px; border-radius: 4px; overflow: hidden;
     background: var(--panel-alt); border: 1px solid var(--border);
   }
   .seg-dns { background: #38bdf8; }
@@ -73,8 +107,8 @@
     border: 1px solid rgba(34, 197, 94, 0.45);
     background: rgba(34, 197, 94, 0.08);
     border-radius: 10px;
-    padding: 16px 18px;
-    margin-bottom: 18px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
   }
   .upload-card.failed {
     border-color: rgba(245, 158, 11, 0.55);
@@ -82,9 +116,18 @@
   }
   .copy-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
   .code-pill {
-    font-family: var(--mono); font-size: 14px; font-weight: 700;
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
     background: var(--bg); border: 1px solid var(--border);
-    padding: 6px 10px; border-radius: 6px; user-select: all;
+    padding: 6px 10px; border-radius: 6px; user-select: all; word-break: break-all;
+  }
+  @media (max-width: 680px) {
+    header { padding: 10px 14px; }
+    .brand h1 { font-size: 15px; }
+    .hero { padding: 14px; }
+    .btn-lg { width: 100%; text-align: center; }
+    .ctx-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .mod-grid { grid-template-columns: 1fr; }
+    .card { padding: 12px 14px; }
   }
 </style>
 </head>
@@ -94,7 +137,7 @@
     <div class="logo">VP</div>
     <div>
       <h1 data-i18n="title">VantaProbe Network Self-Check</h1>
-      <span data-i18n="subtitle">Zero-Install End-User Network Diagnostics</span>
+      <span data-i18n="subtitle">Mobile &amp; Web End-User Network Diagnostics</span>
     </div>
   </div>
   <div class="controls">
@@ -112,9 +155,12 @@
   <div id="ticketBanner" class="ticket-banner"></div>
 
   <section class="hero">
-    <h2 data-i18n="heroTitle">Test Your Real Network Connection</h2>
+    <div class="hero-top">
+      <h2 data-i18n="heroTitle">Test Your Real Network Connection</h2>
+      <span id="runtimeModeBadge" class="mode-pill">Browser Mode</span>
+    </div>
     <p data-i18n="heroDesc">
-      Measures your real public IP (IPv4/IPv6), ISP/ASN, local DNS egress, DNS/TCP/HTTPS handshake timing, WebSocket jitter, and 16KB throttling directly from your network — no installation required.
+      Measures your real public IP (IPv4/IPv6), ISP/ASN, DNS, latency/loss/jitter, TCP/TLS/HTTP handshake timing, and client network environment directly from your device. Inside Android/iOS App WebView, automatically unlocks full 11-module native diagnostics.
     </p>
     <div class="hero-actions">
       <button id="startBtn" class="primary btn-lg" data-i18n="startBtn">Start Network Diagnosis</button>
@@ -122,16 +168,27 @@
       <button id="copyJsonBtn" style="display:none;" data-i18n="copyJsonBtn">Copy Diagnostic Code</button>
     </div>
     <div class="privacy-note" data-i18n="privacyNote">
-      Privacy by default: No game tokens, cookies, or personal files are collected. Client IPs are anonymized (/24 or /48) on the server.
+      Privacy by default: No game tokens, cookies, MAC/SSID, or personal files are collected. Client IPs are anonymized (/24 or /48) on the server.
     </div>
     <div id="progressWrap" class="progress-bar-wrap"><div id="progressBar" class="progress-bar"></div></div>
     <div id="progressText" style="font-size:12px;color:var(--muted);margin-top:6px;"></div>
   </section>
 
   <section id="uploadCard" class="upload-card">
-    <h3 id="uploadTitle" style="margin:0 0 6px;font-size:16px;"></h3>
-    <div id="uploadSummary" style="font-size:13px;color:var(--text);"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <h3 id="uploadTitle" style="margin:0;font-size:16px;"></h3>
+      <span id="scoreBadge" class="score-ring" style="display:none;"></span>
+    </div>
+    <div id="uploadSummary" style="font-size:13px;color:var(--text);margin-top:6px;"></div>
     <div id="uploadActions" class="copy-row"></div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span data-i18n="modulesTitle">11-Module Network Diagnostic Checklist</span>
+      <span id="modulesHint" style="font-size:11px;color:var(--muted);font-weight:400;"></span>
+    </h2>
+    <div id="moduleMatrix" class="mod-grid"></div>
   </section>
 
   <section class="card">
@@ -140,9 +197,9 @@
       <div class="ctx-item"><div class="k" data-i18n="kPublicIP">Public Egress IP</div><div class="v mono" id="ctxIP">-</div></div>
       <div class="ctx-item"><div class="k" data-i18n="kISP">Country / ASN / ISP</div><div class="v" id="ctxISP">-</div></div>
       <div class="ctx-item"><div class="k" data-i18n="kStack">IPv4 / IPv6 Stack</div><div class="v mono" id="ctxStack">-</div></div>
-      <div class="ctx-item"><div class="k" data-i18n="kLDNS">LDNS Egress</div><div class="v mono" id="ctxLDNS">-</div></div>
-      <div class="ctx-item"><div class="k" data-i18n="kWSRTT">WS RTT / Jitter</div><div class="v mono" id="ctxWS">-</div></div>
-      <div class="ctx-item"><div class="k" data-i18n="kClock">Clock Offset / Net</div><div class="v mono" id="ctxClock">-</div></div>
+      <div class="ctx-item"><div class="k" data-i18n="kLDNS">LDNS / Local DNS</div><div class="v mono" id="ctxLDNS">-</div></div>
+      <div class="ctx-item"><div class="k" data-i18n="kWSRTT">Latency / Loss / Jitter</div><div class="v mono" id="ctxWS">-</div></div>
+      <div class="ctx-item"><div class="k" data-i18n="kClock">Clock / Network / Proxy</div><div class="v mono" id="ctxClock">-</div></div>
     </div>
   </section>
 

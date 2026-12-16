@@ -5,6 +5,7 @@ import (
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/dns"
 	httpprobe "github.com/ChengJiuSu/vantaprobe/pkg/probe/http"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/mtr"
+	"github.com/ChengJiuSu/vantaprobe/pkg/probe/ping"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/pmtu"
 	quicprobe "github.com/ChengJiuSu/vantaprobe/pkg/probe/quic"
 	"github.com/ChengJiuSu/vantaprobe/pkg/probe/tcp"
@@ -28,5 +29,6 @@ func NewRegistryWithGeo(geo probe.GeoLookup) *probe.Registry {
 	reg.Register(quicprobe.New())
 	reg.Register(mtr.New(geo))
 	reg.Register(pmtu.New())
+	reg.Register(ping.New())
 	return reg
 }
