@@ -28,7 +28,7 @@ func TestSecurity_XSSAuthOverwriteAndRedaction(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// #1a: Embedded Web UI must NOT use inline onclick with string interpolation and must escape single quotes.
+	// #1a: Embedded Web UI (index.html + assets/app.js) must NOT use inline onclick with string interpolation and must escape single quotes.
 	uiResp, err := http.Get(ts.URL + "/")
 	if err != nil {
 		t.Fatalf("GET / failed: %v", err)
@@ -36,11 +36,20 @@ func TestSecurity_XSSAuthOverwriteAndRedaction(t *testing.T) {
 	uiHTMLBytes, _ := io.ReadAll(uiResp.Body)
 	_ = uiResp.Body.Close()
 	uiHTML := string(uiHTMLBytes)
-	if strings.Contains(uiHTML, `onclick="inspectReport`) {
-		t.Fatalf("XSS regression: inline onclick handler found in web/index.html")
+
+	jsResp, err := http.Get(ts.URL + "/assets/app.js")
+	if err != nil {
+		t.Fatalf("GET /assets/app.js failed: %v", err)
 	}
-	if !strings.Contains(uiHTML, `data-report-id=`) || !strings.Contains(uiHTML, `&#39;`) {
-		t.Fatalf("expected delegated data-report-id handler and single-quote escaping in web/index.html")
+	jsBytes, _ := io.ReadAll(jsResp.Body)
+	_ = jsResp.Body.Close()
+	appJS := string(jsBytes)
+
+	if strings.Contains(uiHTML, `onclick="inspectReport`) || strings.Contains(appJS, `onclick="inspectReport`) {
+		t.Fatalf("XSS regression: inline onclick handler found in embedded Web UI")
+	}
+	if !strings.Contains(appJS, `data-report-id=`) || !strings.Contains(appJS, `&#39;`) {
+		t.Fatalf("expected delegated data-report-id handler and single-quote escaping in web/assets/app.js")
 	}
 
 	// #1b: Malicious report_id payload must be rejected with 400 Bad Request.
@@ -132,6 +141,7 @@ func TestSecurity_XSSAuthOverwriteAndRedaction(t *testing.T) {
 		"/api/v1/agents",
 		"/api/v1/probes",
 		"/api/v1/summary",
+		"/api/v1/analytics/heatmap",
 	}
 	for _, path := range protectedPaths {
 		resp, gErr := http.Get(ts.URL + path)

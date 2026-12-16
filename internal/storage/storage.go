@@ -91,5 +91,10 @@ type Store interface {
 	ListDiagReports(ctx context.Context, limit int) ([]DiagReportRecord, error)
 	CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error)
 
+	QueryProbeSummary(ctx context.Context, since time.Time) (ProbeSummaryStats, error)
+	QueryProbeHeatmap(ctx context.Context, q HeatmapQuery) (*ProbeHeatmapData, error)
+	QueryReportHeatmap(ctx context.Context, q HeatmapQuery) (*ReportHeatmapData, error)
+	PruneExpiredData(ctx context.Context, before time.Time) (PruneStats, error)
+
 	Close() error
 }

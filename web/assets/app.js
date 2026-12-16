@@ -1,0 +1,485 @@
+(function () {
+  var I18N = {
+    en: {
+      subtitle: "Global Game-Ops Network Probing & Root-Cause Diagnostics",
+      kpiAgents: "Online PoP Agents",
+      kpiProbeRate: "Recent Probe Success (1h)",
+      kpiCritical: "Critical Diag Reports",
+      kpiTopASN: "Top Impacted ASN",
+      hmTitle: "Global Network Telemetry Heatmap (3-View Linked)",
+      geoTitle: "World Geo Choropleth & PoP Status (Click Country to Drill Down)",
+      matrixTitle: "Spatial Attribution Matrix (Region/ASN × Target/Protocol)",
+      matrixReportTitle: "Player Incident Matrix (Region/ASN × Verdict)",
+      tsTitle: "Time-Bucket Heatmap (Peak-Hour & Cutoff Timeline)",
+      asnTitle: "ASN & Regional Incident Aggregation",
+      dispatchTitle: "On-Demand PoP Probe Dispatch",
+      agentsTitle: "Global PoP Probe Agents",
+      reportsTitle: "Uploaded Player Diagnostic Reports (Click to Inspect Waterfall & Diff)",
+      refresh: "Refresh",
+      dispatch: "Dispatch"
+    },
+    zh: {
+      subtitle: "面向全球游戏运维的网络检测与自动根因归因平台",
+      kpiAgents: "在线 PoP 探针数",
+      kpiProbeRate: "近 1h 拨测成功率",
+      kpiCritical: "严重诊断报告数",
+      kpiTopASN: "受影响最高 ASN",
+      hmTitle: "全球网络质量三维联动热力图（地理态势 · 空间归因矩阵 · 时序热力）",
+      geoTitle: "全球地理热力图与 PoP 节点状态（点击国家下钻联动）",
+      matrixTitle: "空间归因矩阵热力图（区域/ASN × 目标/协议）",
+      matrixReportTitle: "玩家异常归因矩阵（区域/ASN × 根因诊断码）",
+      tsTitle: "时序热力图（晚高峰拥塞与封锁拐点时间轴）",
+      asnTitle: "ASN 与区域故障聚合看板",
+      dispatchTitle: "按区域定向下发实时探测",
+      agentsTitle: "全球分布式 PoP 探针节点",
+      reportsTitle: "玩家上传诊断报告（点击展开阶段瀑布图、MTR 路径与基线 Diff）",
+      refresh: "刷新",
+      dispatch: "下发探测"
+    },
+    ru: {
+      subtitle: "Платформа глобальной сетевой диагностики для игровых сервисов",
+      kpiAgents: "Онлайн PoP агенты",
+      kpiProbeRate: "Успешность проверок (1ч)",
+      kpiCritical: "Критические отчеты",
+      kpiTopASN: "Основной проблемный ASN",
+      hmTitle: "Тепловая карта сети (Гео · Матрица ASN · Временная шкала)",
+      geoTitle: "Глобальная гео-карта и статус PoP (нажмите на страну для фильтрации)",
+      matrixTitle: "Матрица атрибуции (Регион/ASN × Цель/Протокол)",
+      matrixReportTitle: "Матрица инцидентов игроков (Регион/ASN × Вердикт)",
+      tsTitle: "Временная тепловая карта (Пики и блокировки)",
+      asnTitle: "Агрегация инцидентов по ASN и регионам",
+      dispatchTitle: "Запуск проверки на PoP агентах",
+      agentsTitle: "Распределенные PoP агенты",
+      reportsTitle: "Отчеты диагностики игроков (нажмите для просмотра Waterfall и Diff)",
+      refresh: "Обновить",
+      dispatch: "Запустить"
+    }
+  };
+
+  var state = {
+    lang: "en",
+    layer: "probes",      // "probes" | "reports"
+    metric: "success_rate", // "success_rate" | "est_p95_ms" | "avg_ms"
+    window: "6h",         // "1h" | "6h" | "24h" | "7d"
+    focus: "GLOBAL",      // "GLOBAL" | "RU" | "SEA" | "EU"
+    country: "",
+    agents: [],
+    reports: []
+  };
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function applyLang(lang) {
+    state.lang = lang;
+    var dict = I18N[lang] || I18N.en;
+    document.getElementById("subtitle").textContent = dict.subtitle;
+    document.getElementById("refreshBtn").textContent = dict.refresh;
+    document.getElementById("dispatchBtn").textContent = dict.dispatch;
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      var k = el.getAttribute("data-i18n");
+      if (dict[k]) el.textContent = dict[k];
+    });
+    updateDynamicTitles();
+  }
+
+  function updateDynamicTitles() {
+    var dict = I18N[state.lang] || I18N.en;
+    var matTitle = document.getElementById("matrixTitleText");
+    if (matTitle) {
+      matTitle.textContent = state.layer === "reports" ? dict.matrixReportTitle : dict.matrixTitle;
+    }
+    var metricGroup = document.getElementById("metricGroup");
+    if (metricGroup) {
+      metricGroup.style.display = state.layer === "probes" ? "flex" : "none";
+    }
+  }
+
+  function getAdminToken() {
+    var top = document.getElementById("adminToken");
+    return (top && top.value.trim()) || "";
+  }
+
+  function setErrorBanner(msg) {
+    var b = document.getElementById("errorBanner");
+    var t = document.getElementById("errorBannerText");
+    if (!b || !t) return;
+    if (!msg) {
+      b.classList.remove("visible");
+      t.textContent = "";
+    } else {
+      t.textContent = msg;
+      b.classList.add("visible");
+    }
+  }
+
+  function statusBadge(val) {
+    var u = String(val || "").toUpperCase();
+    if (u === "ONLINE" || u === "HEALTHY" || u === "OK") return '<span class="badge b-ok">' + esc(u) + "</span>";
+    if (u === "DEGRADED" || u === "SINGLE_USER_LOCAL" || u === "NO_BASELINE") return '<span class="badge b-warn">' + esc(u) + "</span>";
+    if (u === "CRITICAL" || u === "OFFLINE" || u === "ISP_REGIONAL_OUTAGE" || u === "ORIGIN_OR_CDN_OUTAGE") return '<span class="badge b-crit">' + esc(u) + "</span>";
+    return '<span class="badge b-info">' + esc(u || "-") + "</span>";
+  }
+
+  async function fetchJSON(url, opts) {
+    var options = Object.assign({}, opts || {});
+    var headers = Object.assign({}, options.headers || {});
+    var tok = getAdminToken();
+    if (tok && !headers["Authorization"]) {
+      headers["Authorization"] = "Bearer " + tok;
+    }
+    options.headers = headers;
+    var res = await fetch(url, options);
+    var data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  function renderFilterChips() {
+    var box = document.getElementById("filterChips");
+    if (!box) return;
+    box.textContent = "";
+    if (!state.country) return;
+
+    var chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = "Country: " + state.country + " ";
+    var xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.textContent = "×";
+    xBtn.addEventListener("click", function () {
+      state.country = "";
+      renderFilterChips();
+      renderReportsTable();
+      loadHeatmap(true);
+    });
+    chip.appendChild(xBtn);
+    box.appendChild(chip);
+
+    var clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "pill";
+    clearBtn.textContent = "Clear Filters";
+    clearBtn.addEventListener("click", function () {
+      state.country = "";
+      renderFilterChips();
+      renderReportsTable();
+      loadHeatmap(true);
+    });
+    box.appendChild(clearBtn);
+  }
+
+  function toggleCountryFilter(iso) {
+    state.country = (state.country === iso) ? "" : iso;
+    renderFilterChips();
+    renderReportsTable();
+    loadHeatmap(false);
+  }
+
+  function prefillDispatchFromCell(cell) {
+    var proto = document.getElementById("dProto");
+    var target = document.getElementById("dTarget");
+    var region = document.getElementById("dRegion");
+    if (proto && cell.protocol) proto.value = cell.protocol;
+    if (target && cell.target_host) target.value = cell.target_host;
+    if (region) region.value = cell.region || cell.country || "";
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.focus();
+    }
+  }
+
+  async function loadHeatmap(nocache) {
+    var params = new URLSearchParams();
+    params.set("layer", state.layer);
+    params.set("window", state.window);
+    if (state.country) params.set("country", state.country);
+    if (nocache) params.set("nocache", "1");
+
+    var data = await fetchJSON("/api/v1/analytics/heatmap?" + params.toString());
+    var tt = document.getElementById("hmTooltip");
+    var opts = {
+      layer: state.layer,
+      metric: state.metric,
+      window: state.window,
+      focus: state.focus,
+      selectedCountry: state.country,
+      agents: state.agents,
+      tooltipEl: tt,
+      onSelectCountry: toggleCountryFilter,
+      onPrefillDispatch: prefillDispatchFromCell
+    };
+
+    window.VantaHeatmap.renderGeo(
+      document.getElementById("geoHeatmap"),
+      document.getElementById("geoLegend"),
+      data,
+      opts
+    );
+    window.VantaHeatmap.renderMatrix(
+      document.getElementById("matrixHeatmap"),
+      document.getElementById("cellInspector"),
+      data,
+      opts
+    );
+    window.VantaHeatmap.renderTimeseries(
+      document.getElementById("timeseriesHeatmap"),
+      data,
+      opts
+    );
+
+    var meta = document.getElementById("hmMeta");
+    if (meta) {
+      if (state.layer === "probes") {
+        var totalRuns = (data.probes && data.probes.total_runs) || 0;
+        meta.textContent = "Layer: PoP Probes | " + totalRuns + " runs | Bucket: " + Math.round((data.bucket_sec || 0) / 60) + "m";
+      } else {
+        var totalRep = (data.reports && data.reports.total_reports) || 0;
+        var critRep = (data.reports && data.reports.critical_count) || 0;
+        meta.textContent = "Layer: Player Reports | " + totalRep + " reports (" + critRep + " critical) | Bucket: " + Math.round((data.bucket_sec || 0) / 60) + "m";
+      }
+    }
+  }
+
+  function renderReportsTable() {
+    var reports = state.reports || [];
+    if (state.country) {
+      reports = reports.filter(function (r) {
+        var c = String(r.country || r.region || "").toUpperCase();
+        return c === state.country;
+      });
+    }
+    var tbody = document.getElementById("reportsTable");
+    if (!tbody) return;
+    tbody.innerHTML = reports.length === 0
+      ? '<tr><td colspan="8" class="empty">No matching player diagnostic reports. Run: vantaprobe diag --profile ... --upload http://...</td></tr>'
+      : reports.map(function (r) {
+        return '<tr class="clickable" data-report-id="' + esc(r.report_id) + '">' +
+          '<td class="mono">' + esc(r.report_id) + "</td>" +
+          "<td>" + esc(r.profile_name) + "</td>" +
+          "<td>" + esc(r.country || "-") + ' / <span class="mono">AS' + esc(r.asn || 0) + "</span></td>" +
+          '<td class="mono">' + esc(r.client_ip_anon || "-") + "</td>" +
+          "<td>" + statusBadge(r.overall_status) + "</td>" +
+          "<td>" + statusBadge(r.scope) + "</td>" +
+          '<td class="mono">' + esc((r.verdict_codes || []).join(", ") || "HEALTHY") + "</td>" +
+          '<td class="mono">' + esc(new Date(r.created_at).toLocaleString()) + "</td>" +
+          "</tr>";
+      }).join("");
+  }
+
+  async function loadAll(nocache) {
+    try {
+      var results = await Promise.all([
+        fetchJSON("/api/v1/summary"),
+        fetchJSON("/api/v1/agents"),
+        fetchJSON("/api/v1/reports?limit=50")
+      ]);
+      var summary = results[0];
+      var agentsResp = results[1];
+      var reportsResp = results[2];
+
+      setErrorBanner("");
+      state.agents = agentsResp.agents || [];
+      state.reports = reportsResp.reports || [];
+
+      document.getElementById("kpiOnline").textContent = summary.online_agents;
+      document.getElementById("kpiRegions").textContent = "Regions: " + ((summary.regions || []).join(", ") || "none");
+      document.getElementById("kpiSuccess").textContent = summary.recent_probe_total > 0 ? summary.recent_probe_success_rate.toFixed(1) + "%" : "N/A";
+      var avgPart = summary.recent_probe_avg_ms > 0 ? (" · avg " + summary.recent_probe_avg_ms.toFixed(0) + "ms") : "";
+      document.getElementById("kpiProbeTotal").textContent = summary.recent_probe_total + " runs (1h)" + avgPart;
+      document.getElementById("kpiCritReports").textContent = summary.critical_reports;
+      document.getElementById("kpiTotalReports").textContent = summary.total_reports + " total uploaded";
+
+      var clusters = summary.asn_incidents || [];
+      if (clusters.length > 0) {
+        document.getElementById("kpiASN").textContent = clusters[0].asn ? ("AS" + clusters[0].asn) : clusters[0].country;
+        document.getElementById("kpiASNSub").textContent = (clusters[0].isp || clusters[0].country) + " (" + clusters[0].count + " reports)";
+      } else {
+        document.getElementById("kpiASN").textContent = "None";
+        document.getElementById("kpiASNSub").textContent = "No active ASN clusters";
+      }
+
+      var asnBody = document.getElementById("asnTable");
+      asnBody.innerHTML = clusters.length === 0
+        ? '<tr><td colspan="5" class="empty">No critical ASN incident clusters recorded yet.</td></tr>'
+        : clusters.map(function (c) {
+          return "<tr>" +
+            "<td>" + esc(c.country || "-") + "</td>" +
+            '<td><span class="mono">AS' + esc(c.asn) + "</span> " + esc(c.isp || "") + "</td>" +
+            '<td><span class="badge b-crit">' + esc(c.verdict_code) + "</span></td>" +
+            "<td><strong>" + esc(c.count) + "</strong></td>" +
+            "<td>" + statusBadge(c.latest_scope) + "</td>" +
+            "</tr>";
+        }).join("");
+
+      document.getElementById("agentsTable").innerHTML = state.agents.length === 0
+        ? '<tr><td colspan="7" class="empty">No agents connected yet. Start one with: vantaprobe agent --server ...</td></tr>'
+        : state.agents.map(function (a) {
+          return "<tr>" +
+            '<td class="mono">' + esc(a.id) + "</td>" +
+            "<td>" + statusBadge(a.status) + "</td>" +
+            "<td>" + esc(a.region || "-") + " / " + esc(a.country || "-") + "</td>" +
+            '<td><span class="mono">' + (a.asn ? "AS" + esc(a.asn) : "-") + "</span> " + esc(a.isp || "") + "</td>" +
+            '<td class="mono">' + esc(JSON.stringify(a.tags || {})) + "</td>" +
+            '<td class="mono">' + esc(a.version || "-") + "</td>" +
+            '<td class="mono">' + esc(new Date(a.last_seen_at).toLocaleTimeString()) + "</td>" +
+            "</tr>";
+        }).join("");
+
+      renderReportsTable();
+      await loadHeatmap(Boolean(nocache));
+    } catch (err) {
+      setErrorBanner("API error: " + (err && err.message ? err.message : String(err)) + " (check Admin Token if configured)");
+    }
+  }
+
+  async function inspectReport(id) {
+    var box = document.getElementById("reportDetail");
+    box.innerHTML = '<div class="detail-box">Loading ' + esc(id) + "...</div>";
+    try {
+      var rec = await fetchJSON("/api/v1/reports/" + encodeURIComponent(id));
+      var report = JSON.parse(rec.report_json || "{}");
+      var diff = rec.diff_json ? JSON.parse(rec.diff_json) : null;
+
+      var html = '<div class="detail-box">';
+      html += "<h3>Report " + esc(rec.report_id) + " " + statusBadge(rec.overall_status) + " " + statusBadge(rec.scope) + "</h3>";
+      if (diff) {
+        html += "<p><strong>Baseline Diff:</strong> " + esc(diff.summary) + "</p>";
+      }
+
+      (report.results || []).forEach(function (tr) {
+        html += '<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);">';
+        html += "<strong>" + esc(tr.target.name) + '</strong> (<span class="mono">' + esc(tr.target.host) + ":" + esc(tr.target.port) + "</span>) ";
+        (tr.verdicts || []).forEach(function (v) {
+          html += statusBadge(v.code) + ' <span class="mono">' + Math.round((v.confidence || 0) * 100) + "%</span> ";
+        });
+
+        var stages = [];
+        if (tr.dns) stages.push(["DNS", tr.dns.duration_ms || 0, "#38bdf8"]);
+        if (tr.tcp_v4) stages.push(["TCPv4", tr.tcp_v4.duration_ms || 0, "#4f8cff"]);
+        if (tr.tls && tr.tls.tls) stages.push(["TLS HS", tr.tls.tls.handshake_ms || 0, "#a855f7"]);
+        if (tr.http && tr.http.http) {
+          stages.push(["HTTP TTFB", tr.http.http.ttfb_ms || 0, "#22c55e"]);
+          stages.push(["HTTP Body", tr.http.http.body_ms || 0, "#f59e0b"]);
+        }
+        if (tr.udp) stages.push(["UDP Burst", tr.udp.duration_ms || 0, "#ec4899"]);
+        if (tr.quic) stages.push(["QUIC/H3", tr.quic.duration_ms || 0, "#14b8a6"]);
+        var maxMS = Math.max.apply(null, [1].concat(stages.map(function (s) { return s[1]; })));
+        if (stages.length > 0) {
+          html += '<div style="margin-top:8px;">';
+          stages.forEach(function (s) {
+            var pct = Math.min(100, Math.max(2, (s[1] / maxMS) * 100));
+            html += '<div class="waterfall-row"><span class="mono">' + esc(s[0]) + '</span><div class="bar-track"><div class="bar-fill" style="width:' + pct + "%;background:" + s[2] + ';"></div></div><span class="mono">' + s[1].toFixed(1) + "ms</span></div>";
+          });
+          html += "</div>";
+        }
+
+        if (tr.mtr && tr.mtr.mtr && tr.mtr.mtr.hops && tr.mtr.mtr.hops.length > 0) {
+          html += '<div style="margin-top:8px;"><strong>MTR Path (' + esc(tr.mtr.mtr.probe_mode) + '):</strong><table class="std"><thead><tr><th>TTL</th><th>IP</th><th>ASN / ISP</th><th>Country</th><th>Loss</th><th>Avg RTT</th></tr></thead><tbody>';
+          tr.mtr.mtr.hops.forEach(function (h) {
+            html += '<tr><td class="mono">' + h.ttl + '</td><td class="mono">' + esc(h.ip || "*") + "</td><td>" + (h.asn ? "AS" + h.asn + " " : "") + esc(h.isp || "") + (h.asn_changed ? ' <span class="badge b-warn">ASNΔ</span>' : "") + "</td><td>" + esc(h.country || "-") + '</td><td class="mono">' + (h.loss_percent || 0).toFixed(1) + '%</td><td class="mono">' + (h.avg_ms || 0).toFixed(1) + "ms</td></tr>";
+          });
+          html += "</tbody></table></div>";
+        }
+
+        (tr.verdicts || []).forEach(function (v) {
+          if (v.code === "HEALTHY") return;
+          html += '<div style="margin-top:8px;font-size:12px;">';
+          html += "<div><strong>" + esc(v.code) + ":</strong> " + esc(v.summary) + "</div>";
+          (v.evidence || []).forEach(function (e) { html += '<div class="mono" style="color:var(--muted);">• ' + esc(e) + "</div>"; });
+          (v.recommendations || []).forEach(function (a) { html += '<div style="color:#93c5fd;">→ ' + esc(a) + "</div>"; });
+          html += "</div>";
+        });
+        html += "</div>";
+      });
+
+      html += "</div>";
+      box.innerHTML = html;
+    } catch (err) {
+      box.innerHTML = '<div class="detail-box">Error: ' + esc(err.message) + "</div>";
+    }
+  }
+
+  function bindPillGroup(containerId, stateKey, onChange) {
+    var root = document.getElementById(containerId);
+    if (!root) return;
+    root.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-val]");
+      if (!btn) return;
+      root.querySelectorAll("button[data-val]").forEach(function (b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      state[stateKey] = btn.getAttribute("data-val");
+      if (onChange) onChange();
+    });
+  }
+
+  // Restore saved admin token from sessionStorage
+  var tokInput = document.getElementById("adminToken");
+  if (tokInput) {
+    try {
+      var saved = sessionStorage.getItem("vp_admin_token");
+      if (saved) tokInput.value = saved;
+    } catch (_) {}
+    tokInput.addEventListener("change", function () {
+      try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
+      loadAll(true);
+    });
+  }
+
+  bindPillGroup("layerGroup", "layer", function () {
+    updateDynamicTitles();
+    document.getElementById("cellInspector").classList.remove("visible");
+    loadHeatmap(false);
+  });
+  bindPillGroup("metricGroup", "metric", function () { loadHeatmap(false); });
+  bindPillGroup("windowGroup", "window", function () { loadHeatmap(false); });
+  bindPillGroup("focusGroup", "focus", function () { loadHeatmap(false); });
+
+  document.getElementById("reportsTable").addEventListener("click", function (e) {
+    var row = e.target.closest("tr[data-report-id]");
+    if (row && row.dataset.reportId) {
+      inspectReport(row.dataset.reportId);
+    }
+  });
+
+  document.getElementById("dispatchBtn").addEventListener("click", async function () {
+    var out = document.getElementById("dispatchOut");
+    var proto = document.getElementById("dProto").value;
+    var target = document.getElementById("dTarget").value.trim();
+    var region = document.getElementById("dRegion").value.trim();
+    var controlSNI = document.getElementById("dControlSNI").value.trim();
+    if (!target) { out.innerHTML = '<span class="badge b-warn">Target required</span>'; return; }
+
+    var body = {
+      selector: region ? { region: region } : {},
+      request: { protocol: proto, target: target }
+    };
+    if (proto === "tls" && controlSNI) body.request.tls = { control_sni: controlSNI };
+
+    out.innerHTML = '<div class="mono" style="color:var(--muted);">Dispatching...</div>';
+    try {
+      var data = await fetchJSON("/api/v1/tasks/dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      out.innerHTML = "<pre>" + esc(JSON.stringify(data, null, 2)) + "</pre>";
+      loadAll(true);
+    } catch (err) {
+      out.innerHTML = '<div class="badge b-crit">' + esc(err.message) + "</div>";
+    }
+  });
+
+  document.getElementById("langSelect").addEventListener("change", function (e) { applyLang(e.target.value); });
+  document.getElementById("refreshBtn").addEventListener("click", function () { loadAll(true); });
+
+  updateDynamicTitles();
+  loadAll(false);
+  setInterval(function () { loadAll(false); }, 15000);
+})();

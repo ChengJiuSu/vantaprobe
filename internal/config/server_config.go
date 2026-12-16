@@ -22,6 +22,7 @@ type ServerConfig struct {
 	GeoIPCityPath     string          `yaml:"geoip_city_path" json:"geoip_city_path"`
 	AnonymizeClientIP *bool           `yaml:"anonymize_client_ip" json:"anonymize_client_ip"`
 	BaselineWindow    string          `yaml:"baseline_window" json:"baseline_window"`
+	RetentionDays     int             `yaml:"retention_days" json:"retention_days"`
 	Alert             AlertConfig     `yaml:"alert" json:"alert"`
 	ScheduledTasks    []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
 }
@@ -59,6 +60,7 @@ func DefaultServerConfig() *ServerConfig {
 		StorageDSN:        "vantaprobe.db",
 		AnonymizeClientIP: &anon,
 		BaselineWindow:    "30m",
+		RetentionDays:     30,
 		Alert: AlertConfig{
 			Enabled:   false,
 			Window:    "10m",
@@ -92,6 +94,9 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	}
 	if cfg.BaselineWindow == "" {
 		cfg.BaselineWindow = "30m"
+	}
+	if cfg.RetentionDays == 0 {
+		cfg.RetentionDays = 30
 	}
 	if cfg.AnonymizeClientIP == nil {
 		anon := true

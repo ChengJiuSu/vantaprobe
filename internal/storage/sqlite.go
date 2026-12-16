@@ -13,8 +13,11 @@ import (
 )
 
 // SQLiteStore implements Store using pure-Go modernc.org/sqlite (zero CGO).
+// File-backed databases use separate WAL writer (1 conn) and reader (4 conns) pools
+// so analytics/heatmap queries never block probe ingestion or agent heartbeats.
 type SQLiteStore struct {
-	db *sql.DB
+	db     *sql.DB
+	readDB *sql.DB
 }
 
 // OpenSQLite opens (or creates) a SQLite database at dsn (use ":memory:" for in-memory tests)
@@ -34,7 +37,22 @@ func OpenSQLite(dsn string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &SQLiteStore{db: db}, nil
+
+	readDB := db
+	lowerDSN := strings.ToLower(strings.TrimSpace(dsn))
+	isMemory := lowerDSN == ":memory:" || strings.Contains(lowerDSN, "mode=memory") || strings.HasPrefix(lowerDSN, "file::memory:")
+	if !isMemory {
+		rdb, rErr := sql.Open("sqlite", dsn)
+		if rErr == nil {
+			rdb.SetMaxOpenConns(4)
+			rdb.SetMaxIdleConns(4)
+			_, _ = rdb.Exec(`PRAGMA query_only=ON;`)
+			_, _ = rdb.Exec(`PRAGMA busy_timeout=5000;`)
+			readDB = rdb
+		}
+	}
+
+	return &SQLiteStore{db: db, readDB: readDB}, nil
 }
 
 func migrateSQLite(db *sql.DB) error {
@@ -116,6 +134,9 @@ func migrateSQLite(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_probe_runs_canonical_asn ON probe_runs(protocol, target_host, target_port, target_path, asn, created_at DESC)`); err != nil {
 		return fmt.Errorf("sqlite canonical asn index: %w", err)
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_probe_runs_analytics ON probe_runs(created_at DESC, protocol, target_host, region, country, asn, success, duration_ms, error_code)`); err != nil {
+		return fmt.Errorf("sqlite analytics covering index: %w", err)
+	}
 	if err := backfillSQLiteCanonicalTargets(db); err != nil {
 		return err
 	}
@@ -174,12 +195,23 @@ func backfillSQLiteCanonicalTargets(db *sql.DB) error {
 	return nil
 }
 
-// Close closes the underlying SQLite database handle.
+// Close closes the underlying SQLite database handles.
 func (s *SQLiteStore) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var firstErr error
+	if s.readDB != nil && s.readDB != s.db {
+		if err := s.readDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // UpsertAgent inserts or updates a probe agent record.
@@ -228,7 +260,7 @@ func (s *SQLiteStore) MarkAgentOffline(ctx context.Context, agentID string, seen
 
 // ListAgents returns all known agents ordered by status (online first) and ID.
 func (s *SQLiteStore) ListAgents(ctx context.Context) ([]AgentRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, name, region, country, asn, isp, tags_json, version, status, connected_at, last_seen_at
 		FROM agents ORDER BY CASE WHEN status='online' THEN 0 ELSE 1 END, id ASC
 	`)
@@ -342,7 +374,7 @@ func (s *SQLiteStore) ListProbeRuns(ctx context.Context, filter ProbeRunFilter) 
 	q += " ORDER BY created_at DESC LIMIT ?"
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.readDB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +434,7 @@ func isSQLiteUniqueErr(err error) bool {
 
 // GetDiagReport retrieves a single diagnostic report by ReportID.
 func (s *SQLiteStore) GetDiagReport(ctx context.Context, reportID string) (*DiagReportRecord, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.readDB.QueryRowContext(ctx, `
 		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
 		FROM diag_reports WHERE report_id = ?
 	`, reportID)
@@ -429,7 +461,7 @@ func (s *SQLiteStore) ListDiagReports(ctx context.Context, limit int) ([]DiagRep
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT report_id, profile_name, region, country, asn, isp, client_ip_anon, overall_status, scope, verdict_codes_json, report_json, diff_json, created_at
 		FROM diag_reports ORDER BY created_at DESC LIMIT ?
 	`, limit)
@@ -458,7 +490,7 @@ func (s *SQLiteStore) ListDiagReports(ctx context.Context, limit int) ([]DiagRep
 
 // CountRecentReportsByASNVerdict counts critical diagnostic reports matching country, ASN, and verdictCode since the given time.
 func (s *SQLiteStore) CountRecentReportsByASNVerdict(ctx context.Context, country string, asn uint, verdictCode string, since time.Time) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT verdict_codes_json FROM diag_reports
 		WHERE country = ? AND asn = ? AND created_at >= ?
 	`, strings.ToUpper(strings.TrimSpace(country)), asn, since.UTC().UnixNano())

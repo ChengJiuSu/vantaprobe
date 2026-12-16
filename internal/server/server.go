@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -37,6 +38,8 @@ type Server struct {
 	scheduler *Scheduler
 	alerter   *alert.Dispatcher
 	metrics   *Metrics
+	hmCache   *heatmapCache
+	bgWG      sync.WaitGroup
 	logger    *slog.Logger
 	mux       *http.ServeMux
 }
@@ -66,6 +69,7 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 		scheduler: sched,
 		alerter:   alerter,
 		metrics:   metrics,
+		hmCache:   newHeatmapCache(5 * time.Second),
 		logger:    logger,
 		mux:       http.NewServeMux(),
 	}
@@ -78,14 +82,40 @@ func (s *Server) Hub() *AgentHub {
 	return s.hub
 }
 
-// StartScheduler starts periodic background probe tasks.
+// StartScheduler starts periodic background probe tasks and data retention pruning.
 func (s *Server) StartScheduler(ctx context.Context) {
 	s.scheduler.Start(ctx)
+	if s.cfg != nil && s.cfg.RetentionDays > 0 {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			ticker := time.NewTicker(1 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					pruneCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					stats, err := s.RunRetentionPrune(pruneCtx)
+					cancel()
+					if err != nil {
+						s.logger.Warn("retention prune failed", "component", "retention", "err", err)
+					} else if stats.ProbeRunsDeleted > 0 || stats.DiagReportsDeleted > 0 {
+						s.logger.Info("retention prune completed", "component", "retention",
+							"probe_runs_deleted", stats.ProbeRunsDeleted,
+							"diag_reports_deleted", stats.DiagReportsDeleted)
+					}
+				}
+			}
+		}()
+	}
 }
 
-// StopScheduler waits for scheduler goroutines to exit after ctx cancellation.
+// StopScheduler waits for scheduler and background worker goroutines to exit after ctx cancellation.
 func (s *Server) StopScheduler() {
 	s.scheduler.Wait()
+	s.bgWG.Wait()
 }
 
 // Handler returns the HTTP handler for serving API, WebSocket, and metrics endpoints.
@@ -95,9 +125,11 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", web.IndexHandler())
+	s.mux.HandleFunc("GET /assets/", web.AssetsHandler())
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
 	s.mux.HandleFunc("GET /api/v1/summary", s.handleSummary)
+	s.mux.HandleFunc("GET /api/v1/analytics/heatmap", s.handleAnalyticsHeatmap)
 	s.mux.HandleFunc("GET /api/v1/agent/ws", s.hub.HandleAgentWS)
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/tasks/dispatch", s.handleDispatchTask)
@@ -140,11 +172,11 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminAuth(w, r) {
 		return
 	}
+	winDur := parseAnalyticsWindow(r.URL.Query().Get("window"), 1*time.Hour)
+	since := time.Now().UTC().Add(-winDur)
+
 	agents, _ := s.store.ListAgents(r.Context())
-	probes, _ := s.store.ListProbeRuns(r.Context(), storage.ProbeRunFilter{
-		Since: time.Now().UTC().Add(-1 * time.Hour),
-		Limit: 500,
-	})
+	probeStats, _ := s.store.QueryProbeSummary(r.Context(), since)
 	reports, _ := s.store.ListDiagReports(r.Context(), 200)
 
 	regionSet := make(map[string]bool)
@@ -159,21 +191,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(regions)
 
-	probeTotal := 0
-	probeSuccess := 0
-	for _, p := range probes {
-		if strings.EqualFold(p.Protocol, "pmtu") && p.ErrorCode == string(model.ErrPMTUUnverifiable) {
-			continue
-		}
-		probeTotal++
-		if p.Success {
-			probeSuccess++
-		}
-	}
-	probeRate := 0.0
-	if probeTotal > 0 {
-		probeRate = float64(probeSuccess) / float64(probeTotal) * 100.0
-	}
+	probeTotal := probeStats.Total
+	probeRate := probeStats.SuccessRate
 
 	critReports := 0
 	clusterMap := make(map[string]*asnIncidentCluster)
@@ -217,6 +236,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		"regions":                   regions,
 		"recent_probe_total":        probeTotal,
 		"recent_probe_success_rate": probeRate,
+		"recent_probe_avg_ms":       probeStats.AvgMS,
 		"total_reports":             len(reports),
 		"critical_reports":          critReports,
 		"asn_incidents":             clusters,

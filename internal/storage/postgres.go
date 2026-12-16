@@ -83,6 +83,7 @@ func migratePostgres(ctx context.Context, db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_lookup ON probe_runs(target, created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_canonical ON probe_runs(protocol, target_host, target_port, target_path, created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_canonical_asn ON probe_runs(protocol, target_host, target_port, target_path, asn, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_analytics ON probe_runs(created_at DESC, protocol, target_host, region, country, asn, success, duration_ms, error_code);`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_probe_runs_region_asn ON probe_runs(region, asn, created_at DESC);`,
 		`CREATE TABLE IF NOT EXISTS diag_reports (
 			report_id TEXT PRIMARY KEY,
