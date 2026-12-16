@@ -165,19 +165,21 @@ make build
 
 ## 完整配置与部署指南
 
-### 第一步：生成认证 Token
+### 第一步：选择认证方式（内网免登 / 内置登录页 / 反代 SSO 透传）
 
-VantaProbe 使用两把职责分离的预共享 Bearer Token，生产部署前请先生成高强度随机串：
+VantaProbe 通过 `server.yaml` 中的 `auth:` 支持多种现代认证方式（同时保持脚本/CI 使用 `Authorization: Bearer <admin_token>` 100% 兼容）：
+
+1. **内网免登模式（推荐纯内网自用）**：`admin_token` 与 `auth.password` 均留空（或设 `auth.mode: "none"`），打开 Web 控制台直接进热力图，无任何登录框与报错。
+2. **内置登录页 + `HttpOnly` 签名 Cookie（推荐开源对外自托管）**：配置 `auth.password`（支持明文或 `$2a$` bcrypt 哈希）与 `auth.username`（默认 `admin`），前端自动呈现居中登录卡片，登录成功签发 7 天 `HttpOnly; SameSite=Lax` Cookie（内置防爆破限流）。
+3. **反向代理 SSO 透传（Nginx / Caddy / Authelia / OAuth2-Proxy / 飞书网关 / Cloudflare Access）**：设置 `auth.mode: "proxy"`、`auth.proxy_header: "X-Forwarded-User"`，并将反代网段加入 `trusted_proxies`（来自非信任 IP 的伪造请求头一律 401 拒绝）。
+4. **混合模式**：同时配置 `auth.proxy_header` 与 `auth.password`/`admin_token`（`auth.mode: "auto"`），经可信 SSO 网关直接透传登录，直连访问回退到内置登录页或 API Bearer Token。
+
+生成高强度随机 Token（用于 `agent_token` 或可选的 API `admin_token`）：
 
 ```bash
 AGENT_TOKEN=$(openssl rand -hex 32)
 ADMIN_TOKEN=$(openssl rand -hex 32)
-echo "agent_token: $AGENT_TOKEN"
-echo "admin_token: $ADMIN_TOKEN"
 ```
-
-- **`agent_token`**：用于全球 PoP Agent 接入 `/api/v1/agent/ws` 的身份校验。
-- **`admin_token`**：用于保护 Web 控制台与管理 API（热力图、探针列表、诊断报告查询、手动下发探测）。**公网部署务必配置，留空表示不开启管理鉴权。**
 
 ### 第二步：配置并启动控制面（`vantaprobe server`）
 

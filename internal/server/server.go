@@ -42,6 +42,7 @@ type Server struct {
 	probeMonitor   *probeAlertMonitor
 	metrics        *Metrics
 	hmCache        *heatmapCache
+	auth           *authManager
 	trustedProxies []netip.Prefix
 	bgWG           sync.WaitGroup
 	logger         *slog.Logger
@@ -77,6 +78,7 @@ func New(cfg *config.ServerConfig, store storage.Store, geo probe.GeoLookup, log
 		probeMonitor:   probeMonitor,
 		metrics:        metrics,
 		hmCache:        newHeatmapCache(5 * time.Second),
+		auth:           newAuthManager(cfg),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
 		logger:         logger,
 		mux:            http.NewServeMux(),
@@ -137,6 +139,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /s/{token}", s.handleSharedReport)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(s.metrics.Registry, promhttp.HandlerOpts{}))
+	s.mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("GET /api/v1/summary", s.handleSummary)
 	s.mux.HandleFunc("GET /api/v1/analytics/heatmap", s.handleAnalyticsHeatmap)
 	s.mux.HandleFunc("GET /api/v1/profiles", s.handleListProfiles)
@@ -170,13 +175,10 @@ type asnIncidentCluster struct {
 var safeReportIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func (s *Server) requireAdminAuth(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.AdminToken == "" {
+	if _, _, ok := s.authenticateAdmin(r); ok {
 		return true
 	}
-	if checkBearerOrQueryToken(r, s.cfg.AdminToken) {
-		return true
-	}
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized admin token"})
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 	return false
 }
 

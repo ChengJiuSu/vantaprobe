@@ -375,3 +375,53 @@ pre {
   margin: 8px 0 0;
 }
 .empty { color: var(--muted); font-size: 13px; padding: 18px 0; text-align: center; }
+.auth-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.login-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(6, 10, 22, 0.88);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+.login-card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+.login-field label {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.login-field input {
+  width: 100%;
+  padding: 9px 11px;
+}
+.login-err {
+  color: #fca5a5;
+  font-size: 12px;
+  min-height: 16px;
+  margin-bottom: 4px;
+}

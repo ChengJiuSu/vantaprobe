@@ -64,7 +64,9 @@
     focus: "GLOBAL",      // "GLOBAL" | "RU" | "SEA" | "EU"
     country: "",
     agents: [],
-    reports: []
+    reports: [],
+    auth: { auth_enabled: false, authenticated: true, mode: "none" },
+    pollStarted: false
   };
 
   function esc(s) {
@@ -101,11 +103,6 @@
     }
   }
 
-  function getAdminToken() {
-    var top = document.getElementById("adminToken");
-    return (top && top.value.trim()) || "";
-  }
-
   function setErrorBanner(msg) {
     var b = document.getElementById("errorBanner");
     var t = document.getElementById("errorBannerText");
@@ -128,17 +125,91 @@
   }
 
   async function fetchJSON(url, opts) {
-    var options = Object.assign({}, opts || {});
-    var headers = Object.assign({}, options.headers || {});
-    var tok = getAdminToken();
-    if (tok && !headers["Authorization"]) {
-      headers["Authorization"] = "Bearer " + tok;
-    }
-    options.headers = headers;
+    var options = Object.assign({ credentials: "same-origin" }, opts || {});
+    options.headers = Object.assign({}, options.headers || {});
     var res = await fetch(url, options);
-    var data = await res.json();
-    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    var data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      var err = new Error(data.error || ("HTTP " + res.status));
+      err.status = res.status;
+      throw err;
+    }
     return data;
+  }
+
+  function applyAuthUI(auth) {
+    state.auth = auth || { auth_enabled: false, authenticated: true, mode: "none" };
+    var overlay = document.getElementById("loginOverlay");
+    var form = document.getElementById("loginForm");
+    var proxyNotice = document.getElementById("loginProxyNotice");
+    var userRow = document.getElementById("loginUserRow");
+    var passLabel = document.getElementById("loginPassLabel");
+    var passInput = document.getElementById("loginPassword");
+    var authBox = document.getElementById("authStatusBox");
+    var userBadge = document.getElementById("authUserBadge");
+    var logoutBtn = document.getElementById("logoutBtn");
+
+    if (!state.auth.auth_enabled) {
+      if (overlay) overlay.style.display = "none";
+      if (authBox) authBox.style.display = "none";
+      return;
+    }
+
+    if (state.auth.authenticated) {
+      if (overlay) overlay.style.display = "none";
+      if (authBox) authBox.style.display = "inline-flex";
+      if (userBadge) {
+        var prefix = state.auth.method === "proxy" ? "SSO: " : "";
+        userBadge.textContent = prefix + (state.auth.user || "admin");
+      }
+      if (logoutBtn) {
+        logoutBtn.style.display = state.auth.method === "cookie" ? "inline-block" : "none";
+      }
+      return;
+    }
+
+    // Auth enabled & unauthenticated -> display clean login overlay (never a red error banner)
+    setErrorBanner("");
+    if (authBox) authBox.style.display = "none";
+    if (overlay) overlay.style.display = "grid";
+
+    if (state.auth.login_form_enabled) {
+      if (form) form.style.display = "block";
+      if (proxyNotice) proxyNotice.style.display = "none";
+      if (userRow) userRow.style.display = state.auth.requires_username ? "flex" : "none";
+      if (passLabel) passLabel.textContent = state.auth.requires_username ? "Password" : "Admin Token / Password";
+      if (passInput) passInput.focus();
+    } else {
+      if (form) form.style.display = "none";
+      if (proxyNotice) {
+        proxyNotice.style.display = "block";
+        proxyNotice.textContent = "Reverse-proxy SSO authentication is required. Please access VantaProbe through your configured SSO gateway (header: " + (state.auth.proxy_header || "X-Forwarded-User") + ").";
+      }
+    }
+  }
+
+  async function initAuthAndLoad() {
+    try {
+      var auth = await fetchJSON("/api/v1/auth/status");
+      applyAuthUI(auth);
+      if (!auth.auth_enabled || auth.authenticated) {
+        await loadAll(false);
+        startPolling();
+      }
+    } catch (err) {
+      setErrorBanner("Connection error: " + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  function startPolling() {
+    if (state.pollStarted) return;
+    state.pollStarted = true;
+    setInterval(function () {
+      if (!state.auth.auth_enabled || state.auth.authenticated) {
+        loadAll(false);
+      }
+    }, 15000);
   }
 
   function renderFilterChips() {
@@ -335,7 +406,14 @@
       renderReportsTable();
       await loadHeatmap(Boolean(nocache));
     } catch (err) {
-      setErrorBanner("API error: " + (err && err.message ? err.message : String(err)) + " (check Admin Token if configured)");
+      if (err && err.status === 401) {
+        try {
+          var auth = await fetchJSON("/api/v1/auth/status");
+          applyAuthUI(auth);
+          return;
+        } catch (_) {}
+      }
+      setErrorBanner("API error: " + (err && err.message ? err.message : String(err)));
     }
   }
 
@@ -469,25 +547,43 @@
     });
   }
 
-  // Restore saved admin token from sessionStorage
-  var tokInput = document.getElementById("adminToken");
-  if (tokInput) {
-    try {
-      var saved = sessionStorage.getItem("vp_admin_token");
-      if (saved) tokInput.value = saved;
-    } catch (_) {}
-    tokInput.addEventListener("input", function () {
-      try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
-    });
-    tokInput.addEventListener("change", function () {
-      try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
-      loadAll(true);
-    });
-    tokInput.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter") {
-        try { sessionStorage.setItem("vp_admin_token", tokInput.value.trim()); } catch (_) {}
-        loadAll(true);
+  // Built-in login form (HttpOnly signed session cookie)
+  var loginForm = document.getElementById("loginForm");
+  if (loginForm) {
+    loginForm.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      var errEl = document.getElementById("loginError");
+      var btn = document.getElementById("loginSubmitBtn");
+      var uEl = document.getElementById("loginUsername");
+      var pEl = document.getElementById("loginPassword");
+      if (errEl) errEl.textContent = "";
+      if (btn) btn.disabled = true;
+      try {
+        await fetchJSON("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: uEl ? uEl.value.trim() : "",
+            password: pEl ? pEl.value : ""
+          })
+        });
+        if (pEl) pEl.value = "";
+        await initAuthAndLoad();
+      } catch (err) {
+        if (errEl) errEl.textContent = err && err.message ? err.message : "Login failed";
+      } finally {
+        if (btn) btn.disabled = false;
       }
+    });
+  }
+
+  var logoutBtn = document.getElementById("logoutBtn");
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", async function () {
+      try {
+        await fetchJSON("/api/v1/auth/logout", { method: "POST" });
+      } catch (_) {}
+      await initAuthAndLoad();
     });
   }
 
@@ -539,6 +635,5 @@
   document.getElementById("refreshBtn").addEventListener("click", function () { loadAll(true); });
 
   updateDynamicTitles();
-  loadAll(false);
-  setInterval(function () { loadAll(false); }, 15000);
+  initAuthAndLoad();
 })();

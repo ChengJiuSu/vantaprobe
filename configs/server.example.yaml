@@ -5,9 +5,24 @@ storage_dsn: "vantaprobe.db"
 # ClickHouse HTTP endpoint (required only when using *+clickhouse hybrid drivers)
 clickhouse_url: ""
 
-# Shared tokens for agent registration and admin on-demand task dispatch.
+# Shared tokens:
+# - agent_token: authenticates distributed PoP agent WebSocket connections
+# - admin_token: optional programmatic API Bearer token (leave empty + auth.mode=none for open intranet mode)
 agent_token: "change-me-agent-token"
-admin_token: "change-me-admin-token"
+admin_token: ""
+
+# Web Console & Admin API authentication:
+#   mode:
+#     - "auto"     (default): open intranet when no password/admin_token/proxy_header is set; otherwise enforces configured methods
+#     - "none"     : disable admin authentication completely (trusted intranet)
+#     - "password" : built-in Login Page -> HttpOnly HMAC-signed session cookie (supports plaintext or bcrypt hash)
+#     - "proxy"    : trust SSO reverse-proxy header (e.g. X-Forwarded-User / Cf-Access-Authenticated-User-Email) strictly from trusted_proxies
+auth:
+  mode: "auto"
+  username: "admin"
+  password: ""                      # e.g. plaintext or bcrypt hash ($2a$10$...)
+  session_ttl: "168h"               # 7 days
+  proxy_header: ""                  # e.g. "X-Forwarded-User" for Nginx/Authelia/OAuth2-Proxy SSO
 
 # Optional offline MaxMind MMDB databases (leave empty to disable offline lookup).
 geoip_asn_path: ""

@@ -155,19 +155,21 @@ Run a quick standalone probe immediately (no server required):
 
 ## Configuration & Deployment Guide
 
-### Step 1: Generate Security Tokens
+### Step 1: Choose an Authentication Mode (Intranet / Login Page / Reverse-Proxy SSO)
 
-VantaProbe uses two separate pre-shared Bearer tokens. Generate strong random values before deployment:
+VantaProbe supports three clean authentication modes via `auth:` in `server.yaml` (and still supports `Authorization: Bearer <admin_token>` for CI/scripts):
+
+1. **Open Intranet Mode (Zero Login Friction)**: Leave `admin_token` and `auth.password` empty (or set `auth.mode: "none"`). The Web Console opens directly with zero login prompts.
+2. **Built-in Login Page (`HttpOnly` Signed Cookie)**: Set `auth.password` (plaintext or `$2a$` bcrypt hash) and optionally `auth.username` (default `admin`). Users get a clean login screen with 7-day `HttpOnly; SameSite=Lax` cookies (rate-limited against brute force).
+3. **Reverse-Proxy SSO ForwardAuth (Nginx / Caddy / Authelia / OAuth2-Proxy / Cloudflare Access)**: Set `auth.mode: "proxy"`, `auth.proxy_header: "X-Forwarded-User"` (or your gateway's identity header), and add your proxy CIDR to `trusted_proxies`. Spoofed headers from untrusted IPs are rejected with `401`.
+4. **Hybrid Mode**: Configure both `auth.proxy_header` and `auth.password`/`admin_token` (`auth.mode: "auto"`) — trusted SSO traffic logs in automatically while direct access uses the login page or Bearer token.
+
+Generate strong random tokens when enabling `agent_token` / `admin_token`:
 
 ```bash
 AGENT_TOKEN=$(openssl rand -hex 32)
 ADMIN_TOKEN=$(openssl rand -hex 32)
-echo "agent_token: $AGENT_TOKEN"
-echo "admin_token: $ADMIN_TOKEN"
 ```
-
-- **`agent_token`**: Authenticates PoP agents connecting to `/api/v1/agent/ws`.
-- **`admin_token`**: Protects the Web Console data APIs (`/api/v1/summary`, `/api/v1/analytics/heatmap`, `/api/v1/agents`, `/api/v1/reports`, `/api/v1/tasks/dispatch`). Leave empty only for local isolated testing.
 
 ### Step 2: Configure & Start `vantaprobe server`
 

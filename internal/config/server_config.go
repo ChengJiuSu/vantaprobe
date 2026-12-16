@@ -26,8 +26,23 @@ type ServerConfig struct {
 	ProfilesDir         string          `yaml:"profiles_dir" json:"profiles_dir"`
 	TrustedProxies      []string        `yaml:"trusted_proxies" json:"trusted_proxies"`
 	MetricsMaxASNLabels int             `yaml:"metrics_max_asn_labels" json:"metrics_max_asn_labels"`
+	Auth                AuthConfig      `yaml:"auth" json:"auth"`
 	Alert               AlertConfig     `yaml:"alert" json:"alert"`
 	ScheduledTasks      []ScheduledTask `yaml:"scheduled_tasks" json:"scheduled_tasks"`
+}
+
+// AuthConfig configures Web Console & Admin API authentication:
+//   - Built-in login page with HMAC-signed HttpOnly cookie (username/password or admin_token)
+//   - Trusted reverse-proxy SSO header (ForwardAuth / OAuth2-Proxy / Authelia / Cloudflare Access)
+//   - Open intranet mode ("none" or no credentials configured)
+type AuthConfig struct {
+	Mode          string `yaml:"mode" json:"mode"`                     // "auto" (default), "none", "password", "proxy"
+	Username      string `yaml:"username" json:"username"`             // default "admin" when password is set
+	Password      string `yaml:"password" json:"password"`             // plaintext or bcrypt hash ($2a$/$2b$)
+	SessionTTL    string `yaml:"session_ttl" json:"session_ttl"`       // default "168h" (7 days)
+	SessionSecret string `yaml:"session_secret" json:"session_secret"` // optional HMAC signing key
+	ProxyHeader   string `yaml:"proxy_header" json:"proxy_header"`     // e.g. "X-Forwarded-User" (trusted only from trusted_proxies)
+	CookieSecure  *bool  `yaml:"cookie_secure" json:"cookie_secure"`   // nil = auto-detect HTTPS
 }
 
 // AlertConfig configures ASN-level critical report and PoP probe alerting with webhook delivery.
@@ -69,6 +84,11 @@ func DefaultServerConfig() *ServerConfig {
 		RetentionDays:       30,
 		TrustedProxies:      []string{"127.0.0.1/8", "::1/128"},
 		MetricsMaxASNLabels: 200,
+		Auth: AuthConfig{
+			Mode:       "auto",
+			Username:   "admin",
+			SessionTTL: "168h",
+		},
 		Alert: AlertConfig{
 			Enabled:               false,
 			Window:                "10m",
@@ -127,6 +147,15 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	}
 	if cfg.MetricsMaxASNLabels <= 0 {
 		cfg.MetricsMaxASNLabels = 200
+	}
+	if cfg.Auth.Mode == "" {
+		cfg.Auth.Mode = "auto"
+	}
+	if cfg.Auth.Username == "" {
+		cfg.Auth.Username = "admin"
+	}
+	if cfg.Auth.SessionTTL == "" {
+		cfg.Auth.SessionTTL = "168h"
 	}
 	if cfg.Alert.Cooldown == "" {
 		cfg.Alert.Cooldown = "15m"
