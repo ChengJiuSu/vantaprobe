@@ -3,7 +3,8 @@
 # Deploy remote PoP agents on separate regional hosts using deployments/docker-compose.agent.yml.
 #
 # Quick start:
-#   cp deployments/.env.example deployments/.env   # edit AGENT_TOKEN & ADMIN_TOKEN
+#   cp configs/server.example.yaml configs/server.yaml   # edit scheduled_tasks, alert webhooks, trusted_proxies
+#   cp deployments/.env.example deployments/.env         # set AGENT_TOKEN, ADMIN_TOKEN, SERVER_CONFIG=/app/configs/server.yaml
 #   make docker-server-up
 
 services:
@@ -25,6 +26,7 @@ services:
       - ../configs:/app/configs:ro
     command:
       - server
+      - --config=${SERVER_CONFIG:-/app/configs/server.example.yaml}
       - --listen=:8080
       - --dsn=/data/vantaprobe.db
       - --agent-token=${AGENT_TOKEN:-change-me-agent-token}

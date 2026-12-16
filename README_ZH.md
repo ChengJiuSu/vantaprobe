@@ -99,14 +99,19 @@ flowchart LR
 
 ### 方式一：Docker Compose（生产分离部署 / 本地演示）
 
-- **生产推荐：Server 与各地区 Agent 分机部署**（使用 `deployments/.env` 配置 Token 与区域信息）：
+- **生产推荐：Server 与各地区 Agent 分机部署**（`server.yaml` 管定时任务/告警/Profile，`deployments/.env` 管 Token 与节点标签）：
   ```bash
-  cp deployments/.env.example deployments/.env   # 修改 AGENT_TOKEN、ADMIN_TOKEN、SERVER_URL、AGENT_COUNTRY 等
+  # 1. 准备控制面配置文件（配置 scheduled_tasks 定时拨测、飞书/Slack 告警、trusted_proxies 等）与环境变量
+  cp configs/server.example.yaml configs/server.yaml
+  cp deployments/.env.example deployments/.env
+  # 编辑 deployments/.env：
+  #   - 填入生成的 AGENT_TOKEN、ADMIN_TOKEN
+  #   - 将 SERVER_CONFIG 改为 /app/configs/server.yaml（命令行参数会优先覆盖 Token 与 DSN）
 
-  # 1. 在中心控制面服务器启动 Server（deployments/docker-compose.server.yml）
+  # 2. 在中心控制面服务器启动 Server（deployments/docker-compose.server.yml）
   make docker-server-up
 
-  # 2. 在各地海外节点（RU / SEA / EU）启动 Agent（deployments/docker-compose.agent.yml）
+  # 3. 在各地海外节点（RU / SEA / EU）编辑 deployments/.env 中的 SERVER_URL / AGENT_TOKEN / AGENT_COUNTRY 后启动 Agent：
   make docker-agent-up
   ```
 - **本地单机演示（1 Server + 3 模拟 Agent，`deployments/docker-compose.yml`）**：

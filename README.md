@@ -101,12 +101,16 @@ flowchart LR
 
 - **Production (Server & Agents on separate hosts)**:
   ```bash
-  cp deployments/.env.example deployments/.env   # set AGENT_TOKEN, ADMIN_TOKEN, SERVER_URL, AGENT_COUNTRY...
+  # 1. Prepare server config (scheduled_tasks, webhooks, profiles_dir, trusted_proxies) and env tokens
+  cp configs/server.example.yaml configs/server.yaml
+  cp deployments/.env.example deployments/.env
+  # Edit deployments/.env: set AGENT_TOKEN, ADMIN_TOKEN, and SERVER_CONFIG=/app/configs/server.yaml
+  # (CLI flags in docker-compose.server.yml override token/dsn fields while YAML drives scheduled_tasks & alerts)
 
-  # On the central Server host:
+  # 2. On the central Server host:
   make docker-server-up   # uses deployments/docker-compose.server.yml
 
-  # On each regional PoP host (RU / SEA / EU):
+  # 3. On each regional PoP host (RU / SEA / EU), set SERVER_URL / AGENT_TOKEN / AGENT_COUNTRY in deployments/.env:
   make docker-agent-up    # uses deployments/docker-compose.agent.yml
   ```
 - **Local all-in-one demo (1 host with 3 simulated agents)**:
