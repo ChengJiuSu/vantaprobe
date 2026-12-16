@@ -30,4 +30,5 @@ services:
       - --country=${AGENT_COUNTRY:-DE}
       - --asn=${AGENT_ASN:-0}
       - --isp=${AGENT_ISP:-Unknown}
+      - --tags=${AGENT_TAGS:-}
       - --concurrency=${AGENT_CONCURRENCY:-8}
